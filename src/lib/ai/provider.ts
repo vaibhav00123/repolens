@@ -1,0 +1,478 @@
+import type { SourceCitation } from "../types";
+import type { RetrievedChunk } from "../retrieval";
+
+export interface AIProviderStatus {
+  configured: boolean;
+  provider: "openai" | "anthropic" | "gemini" | "compatible" | null;
+  model: string | null;
+  envHint: string;
+}
+
+export interface AIChatMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface AIAnswerResult {
+  content: string;
+  providerUsed: string;
+  isConfigured: boolean;
+  rawCitations: Array<{ filePath: string; startLine?: number; endLine?: number; symbolName?: string }>;
+}
+
+/**
+ * Inspects server environment variables without exposing any secret values.
+ */
+export function getAIProviderStatus(): AIProviderStatus {
+  const preferred = process.env.AI_PROVIDER?.trim().toLowerCase();
+  const openaiKey = process.env.OPENAI_API_KEY?.trim();
+  const anthropicKey = process.env.ANTHROPIC_API_KEY?.trim();
+  const geminiKey = process.env.GEMINI_API_KEY?.trim();
+  const compatKey = process.env.AI_API_KEY?.trim();
+  const compatBase = process.env.AI_BASE_URL?.trim();
+
+  if (preferred === "openai" && openaiKey) {
+    return {
+      configured: true,
+      provider: "openai",
+      model: process.env.OPENAI_MODEL?.trim() || "gpt-4o-mini",
+      envHint: "OPENAI_API_KEY configured",
+    };
+  }
+  if (preferred === "anthropic" && anthropicKey) {
+    return {
+      configured: true,
+      provider: "anthropic",
+      model: process.env.ANTHROPIC_MODEL?.trim() || "claude-3-5-sonnet-latest",
+      envHint: "ANTHROPIC_API_KEY configured",
+    };
+  }
+  if (preferred === "gemini" && geminiKey) {
+    return {
+      configured: true,
+      provider: "gemini",
+      model: process.env.GEMINI_MODEL?.trim() || "gemini-2.0-flash",
+      envHint: "GEMINI_API_KEY configured",
+    };
+  }
+  if (preferred === "compatible" && compatKey && compatBase) {
+    return {
+      configured: true,
+      provider: "compatible",
+      model: process.env.AI_MODEL?.trim() || "gpt-4o-mini",
+      envHint: "AI_BASE_URL and AI_API_KEY configured",
+    };
+  }
+
+  // Auto-detect first configured provider
+  if (openaiKey) {
+    return {
+      configured: true,
+      provider: "openai",
+      model: process.env.OPENAI_MODEL?.trim() || "gpt-4o-mini",
+      envHint: "OPENAI_API_KEY configured",
+    };
+  }
+  if (anthropicKey) {
+    return {
+      configured: true,
+      provider: "anthropic",
+      model: process.env.ANTHROPIC_MODEL?.trim() || "claude-3-5-sonnet-latest",
+      envHint: "ANTHROPIC_API_KEY configured",
+    };
+  }
+  if (geminiKey) {
+    return {
+      configured: true,
+      provider: "gemini",
+      model: process.env.GEMINI_MODEL?.trim() || "gemini-2.0-flash",
+      envHint: "GEMINI_API_KEY configured",
+    };
+  }
+  if (compatKey && compatBase) {
+    return {
+      configured: true,
+      provider: "compatible",
+      model: process.env.AI_MODEL?.trim() || "gpt-4o-mini",
+      envHint: "Custom OpenAI-compatible endpoint configured",
+    };
+  }
+
+  return {
+    configured: false,
+    provider: null,
+    model: null,
+    envHint:
+      "Set OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, or AI_BASE_URL + AI_API_KEY in .env to enable AI-synthesized answers.",
+  };
+}
+
+function buildEvidenceContext(chunks: RetrievedChunk[]): string {
+  if (chunks.length === 0) return "(No matching indexed code chunks were retrieved.)";
+  return chunks
+    .map(
+      (c, idx) =>
+        `[Source ${idx + 1}] File: ${c.filePath} (lines ${c.startLine}-${c.endLine}${c.symbolName ? `, symbol: ${c.symbolName}` : ""})\n\`\`\`\n${c.content.slice(0, 1800)}\n\`\`\``
+    )
+    .join("\n\n");
+}
+
+function parseCitationsFromText(
+  text: string,
+  allowedChunks: RetrievedChunk[]
+): Array<{ filePath: string; startLine?: number; endLine?: number; symbolName?: string }> {
+  const results: Array<{ filePath: string; startLine?: number; endLine?: number; symbolName?: string }> = [];
+  const seen = new Set<string>();
+  const allowedPaths = new Map<string, RetrievedChunk[]>();
+  for (const c of allowedChunks) {
+    const list = allowedPaths.get(c.filePath) ?? [];
+    list.push(c);
+    allowedPaths.set(c.filePath, list);
+  }
+
+  // Match explicit `path/to/file.ts` (lines X-Y) or `path/to/file.ts:X`
+  const matches = text.matchAll(
+    /`([A-Za-z0-9_.\-/]+\.[A-Za-z0-9]+)`(?:\s*(?:\(|,\s*)?lines?\s*(\d+)(?:\s*[–\-]\s*(\d+))?|:(\d+))?/gi
+  );
+  for (const m of matches) {
+    const filePath = m[1];
+    if (!allowedPaths.has(filePath)) continue;
+    const startLine = Number(m[2] ?? m[4]) || allowedPaths.get(filePath)?.[0]?.startLine;
+    const endLine = Number(m[3]) || startLine;
+    const key = `${filePath}:${startLine ?? ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    results.push({
+      filePath,
+      startLine,
+      endLine,
+      symbolName: allowedPaths.get(filePath)?.[0]?.symbolName ?? undefined,
+    });
+  }
+
+  // Fallback: cite the retrieved chunks directly if model mentioned the path without backticks
+  if (results.length === 0) {
+    for (const c of allowedChunks.slice(0, 5)) {
+      if (text.includes(c.filePath) || text.includes(c.filePath.split("/").pop() ?? "")) {
+        const key = `${c.filePath}:${c.startLine}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          results.push({
+            filePath: c.filePath,
+            startLine: c.startLine,
+            endLine: c.endLine,
+            symbolName: c.symbolName ?? undefined,
+          });
+        }
+      }
+    }
+  }
+
+  return results;
+}
+
+async function callConfiguredProvider(
+  status: AIProviderStatus,
+  systemPrompt: string,
+  messages: AIChatMessage[]
+): Promise<string> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 35000);
+
+  try {
+    if (status.provider === "openai" || status.provider === "compatible") {
+      const baseUrl =
+        status.provider === "compatible"
+          ? process.env.AI_BASE_URL!.trim().replace(/\/+$/, "")
+          : (process.env.OPENAI_BASE_URL?.trim() || "https://api.openai.com/v1").replace(/\/+$/, "");
+      const apiKey =
+        status.provider === "compatible"
+          ? process.env.AI_API_KEY!.trim()
+          : process.env.OPENAI_API_KEY!.trim();
+
+      const res = await fetch(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model: status.model,
+          temperature: 0.2,
+          messages: [{ role: "system", content: systemPrompt }, ...messages],
+        }),
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        throw new Error(`AI provider returned HTTP ${res.status}`);
+      }
+      const data = (await res.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      return data.choices?.[0]?.message?.content?.trim() ?? "";
+    }
+
+    if (status.provider === "anthropic") {
+      const apiKey = process.env.ANTHROPIC_API_KEY!.trim();
+      const res = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-api-key": apiKey,
+          "anthropic-version": "2023-06-01",
+        },
+        body: JSON.stringify({
+          model: status.model,
+          max_tokens: 1200,
+          system: systemPrompt,
+          messages: messages.map((m) => ({ role: m.role, content: m.content })),
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        throw new Error(`Anthropic API returned HTTP ${res.status}`);
+      }
+      const data = (await res.json()) as {
+        content?: Array<{ type: string; text?: string }>;
+      };
+      return data.content?.map((c) => c.text ?? "").join("\n").trim() ?? "";
+    }
+
+    if (status.provider === "gemini") {
+      const apiKey = process.env.GEMINI_API_KEY!.trim();
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(status.model!)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const contents = messages.map((m) => ({
+        role: m.role === "assistant" ? "model" : "user",
+        parts: [{ text: m.content }],
+      }));
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents,
+          generationConfig: { temperature: 0.2, maxOutputTokens: 1200 },
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        throw new Error(`Gemini API returned HTTP ${res.status}`);
+      }
+      const data = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      return (
+        data.candidates?.[0]?.content?.parts
+          ?.map((p) => p.text ?? "")
+          .join("\n")
+          .trim() ?? ""
+      );
+    }
+
+    throw new Error("No supported AI provider configured.");
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Generates a grounded answer for Ask RepoLens using retrieved repository chunks.
+ * Clearly distinguishes static-retrieval mode (no AI key) from LLM-synthesized responses.
+ */
+export async function generateRepoAnswer(input: {
+  projectName: string;
+  question: string;
+  history: AIChatMessage[];
+  chunks: RetrievedChunk[];
+}): Promise<AIAnswerResult> {
+  const status = getAIProviderStatus();
+
+  if (input.chunks.length === 0) {
+    return {
+      content:
+        "I couldn't verify this from the available repository content.\n\nNo matching files, symbols, or code sections were found in the indexed repository for your question. Try naming a specific file, function, route, or concept present in the codebase.",
+      providerUsed: status.configured ? `${status.provider}:${status.model}` : "static-retrieval",
+      isConfigured: status.configured,
+      rawCitations: [],
+    };
+  }
+
+  if (!status.configured) {
+    const bulletList = input.chunks
+      .slice(0, 6)
+      .map(
+        (c, i) =>
+          `${i + 1}. \`${c.filePath}\` (lines ${c.startLine}–${c.endLine})${
+            c.symbolName ? ` — symbol \`${c.symbolName}\`` : ""
+          } (${c.chunkType})`
+      )
+      .join("\n");
+
+    return {
+      content: [
+        "**AI Provider Not Configured — Showing Deterministic Static Retrieval**",
+        "",
+        `No AI API key is currently set on the server (\`${status.envHint}\`). Instead of guessing, RepoLens retrieved the most relevant indexed evidence for your question:`,
+        "",
+        bulletList,
+        "",
+        "Click any source citation below to open the exact file and line range in the File Explorer. To enable full natural-language synthesis, configure `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY` in `.env` and restart the server.",
+      ].join("\n"),
+      providerUsed: "static-retrieval",
+      isConfigured: false,
+      rawCitations: input.chunks.slice(0, 6).map((c) => ({
+        filePath: c.filePath,
+        startLine: c.startLine,
+        endLine: c.endLine,
+        symbolName: c.symbolName ?? undefined,
+      })),
+    };
+  }
+
+  const systemPrompt = [
+    `You are RepoLens, a careful senior software engineer explaining the repository "${input.projectName}".`,
+    "RULES:",
+    "1. Answer strictly using the provided repository excerpts. Never invent files, functions, APIs, or line numbers.",
+    "2. Cite every significant technical claim inline using backticks and line numbers, e.g. `src/services/AuthService.ts` (lines 12-40).",
+    '3. If the provided evidence does not answer the question, respond with: "I couldn\'t verify this from the available repository content." and explain what is missing.',
+    "4. Clearly distinguish verified code facts from inferred architectural observations.",
+    "5. Keep explanations clear, concise, and beginner-friendly.",
+  ].join("\n");
+
+  const userWithEvidence = `Question: ${input.question}\n\nRetrieved Repository Evidence:\n${buildEvidenceContext(input.chunks)}`;
+  const messages: AIChatMessage[] = [
+    ...input.history.slice(-6),
+    { role: "user", content: userWithEvidence },
+  ];
+
+  const reply = await callConfiguredProvider(status, systemPrompt, messages);
+  const citations = parseCitationsFromText(reply, input.chunks);
+
+  return {
+    content: reply || "I couldn't verify this from the available repository content.",
+    providerUsed: `${status.provider}:${status.model}`,
+    isConfigured: true,
+    rawCitations: citations,
+  };
+}
+
+/**
+ * Generates an explanation for a file (or selected line range).
+ * Falls back honestly to deterministic AST metadata when no AI provider is configured.
+ */
+export async function generateFileExplanation(input: {
+  projectName: string;
+  filePath: string;
+  language: string;
+  category: string;
+  content: string;
+  startLine?: number;
+  endLine?: number;
+  symbols: Array<{ name: string; kind: string; startLine: number; endLine: number; docComment?: string | null }>;
+  imports: Array<{ specifier: string; resolvedPath?: string | null; names: string[] }>;
+  dependents: string[];
+}): Promise<{
+  explanation: string;
+  isConfigured: boolean;
+  providerUsed: string;
+  sources: SourceCitation[];
+}> {
+  const status = getAIProviderStatus();
+  const lines = input.content.split(/\r?\n/);
+  const sLine = input.startLine ? Math.max(1, input.startLine) : 1;
+  const eLine = input.endLine ? Math.min(lines.length, input.endLine) : Math.min(lines.length, 220);
+  const focusedCode = lines.slice(sLine - 1, eLine).join("\n").slice(0, 8000);
+  const isRange = Boolean(input.startLine && input.endLine);
+
+  if (!status.configured) {
+    const symLines =
+      input.symbols.length > 0
+        ? input.symbols
+            .slice(0, 14)
+            .map(
+              (s) =>
+                `- **${s.name}** (\`${s.kind}\`, lines ${s.startLine}–${s.endLine})${
+                  s.docComment ? ` — ${s.docComment}` : ""
+                }`
+            )
+            .join("\n")
+        : "- No top-level functions or classes extracted by static parsing.";
+
+    const impLines =
+      input.imports.length > 0
+        ? input.imports
+            .slice(0, 12)
+            .map(
+              (i) =>
+                `- \`${i.specifier}\`${i.resolvedPath ? ` → \`${i.resolvedPath}\`` : " (external/unresolved)"}`
+            )
+            .join("\n")
+        : "- None detected.";
+
+    const depLines =
+      input.dependents.length > 0
+        ? input.dependents.slice(0, 12).map((d) => `- \`${d}\``).join("\n")
+        : "- No indexed files directly import this file.";
+
+    const explanation = [
+      "**Static Structural Breakdown (No AI Provider Configured)**",
+      "",
+      `> Configure \`OPENAI_API_KEY\`, \`ANTHROPIC_API_KEY\`, or \`GEMINI_API_KEY\` in \`.env\` to enable full natural-language AI explanations.`,
+      "",
+      `### ${isRange ? `Selected Range (lines ${sLine}–${eLine})` : "File Overview"}`,
+      `- **Path:** \`${input.filePath}\``,
+      `- **Language:** ${input.language}`,
+      `- **Architectural Role (detected):** ${input.category}`,
+      `- **Total Lines:** ${lines.length}`,
+      "",
+      "### Extracted Symbols",
+      symLines,
+      "",
+      "### Imports & Dependencies",
+      impLines,
+      "",
+      "### Files That Depend On This File",
+      depLines,
+    ].join("\n");
+
+    return {
+      explanation,
+      isConfigured: false,
+      providerUsed: "static-analysis",
+      sources: [
+        {
+          filePath: input.filePath,
+          startLine: sLine,
+          endLine: eLine,
+          verified: true,
+        },
+      ],
+    };
+  }
+
+  const systemPrompt =
+    "You are RepoLens, a senior engineer explaining a source file from an analyzed repository. Be accurate, cite line numbers from the provided code, never invent behavior not visible in the code, and structure the explanation clearly with sections: Purpose, Key Imports, Important Functions/Classes, Inputs & Outputs, Connections to Other Files, and Architectural Role.";
+
+  const prompt = [
+    `Project: ${input.projectName}`,
+    `File: ${input.filePath} (${input.language}, role: ${input.category})`,
+    isRange ? `Focus strictly on lines ${sLine} to ${eLine}.` : "Explain the full file.",
+    `Known dependents importing this file: ${input.dependents.join(", ") || "None indexed"}`,
+    "Code:",
+    "```",
+    focusedCode,
+    "```",
+  ].join("\n");
+
+  const explanation = await callConfiguredProvider(status, systemPrompt, [
+    { role: "user", content: prompt },
+  ]);
+
+  return {
+    explanation,
+    isConfigured: true,
+    providerUsed: `${status.provider}:${status.model}`,
+    sources: [{ filePath: input.filePath, startLine: sLine, endLine: eLine, verified: true }],
+  };
+}

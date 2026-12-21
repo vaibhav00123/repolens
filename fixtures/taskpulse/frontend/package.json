@@ -1,0 +1,8 @@
+{
+  "name": "taskpulse-frontend",
+  "version": "1.2.0",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build"
+  }
+}

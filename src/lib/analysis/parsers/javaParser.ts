@@ -1,0 +1,149 @@
+import type { ApiEndpointRef, ImportRef, ParsedSymbol } from "../../types";
+import type { ParseResult } from "./tsParser";
+
+/**
+ * Structural parser for Java source files (classes, interfaces, records, methods, Spring routes).
+ */
+export function parseJavaFile(_filePath: string, content: string): ParseResult {
+  const lines = content.split(/\r?\n/);
+  const imports: ImportRef[] = [];
+  const exportsList = new Set<string>();
+  const symbols: ParsedSymbol[] = [];
+  const apiEndpoints: ApiEndpointRef[] = [];
+  const envVars = new Set<string>();
+  const dbModels = new Set<string>();
+  const externalServices = new Set<string>();
+
+  let classBasePath = "";
+  let currentClass: string | null = null;
+  let pendingAnnotations: Array<{ raw: string; line: number }> = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    const lineNum = i + 1;
+    if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("*")) continue;
+
+    // Imports
+    const importMatch = trimmed.match(/^import\s+(?:static\s+)?([A-Za-z0-9_.*]+)\s*;/);
+    if (importMatch) {
+      const spec = importMatch[1];
+      const simpleName = spec.split(".").pop() ?? spec;
+      imports.push({ specifier: spec, names: simpleName === "*" ? [] : [simpleName], line: lineNum });
+      if (spec.startsWith("org.springframework")) externalServices.add("Spring Framework");
+      if (spec.startsWith("javax.persistence") || spec.startsWith("jakarta.persistence")) {
+        externalServices.add("JPA / Hibernate");
+      }
+      if (spec.startsWith("com.stripe")) externalServices.add("Stripe");
+      continue;
+    }
+
+    // Environment variables
+    const envMatches = trimmed.matchAll(/System\.getenv\(\s*"([A-Z][A-Z0-9_]*)"\s*\)/g);
+    for (const m of envMatches) envVars.add(m[1]);
+
+    // Annotations
+    if (trimmed.startsWith("@")) {
+      pendingAnnotations.push({ raw: trimmed, line: lineNum });
+      continue;
+    }
+
+    // Class / interface / enum / record declaration
+    const classMatch = trimmed.match(
+      /^(?:public|protected|private)?\s*(?:abstract|final|static)?\s*(class|interface|enum|record)\s+([A-Za-z_][A-Za-z0-9_]*)/
+    );
+    if (classMatch) {
+      const keyword = classMatch[1];
+      const name = classMatch[2];
+      const isEntity = pendingAnnotations.some((a) => /^@Entity\b/.test(a.raw));
+      if (isEntity) dbModels.add(name);
+
+      const reqMap = pendingAnnotations.find((a) => /^@RequestMapping\b/.test(a.raw));
+      if (reqMap) {
+        const pMatch = reqMap.raw.match(/"([^"]+)"/);
+        if (pMatch) classBasePath = pMatch[1].replace(/\/+$/, "");
+      }
+
+      const kind: ParsedSymbol["kind"] = isEntity
+        ? "model"
+        : keyword === "interface"
+          ? "interface"
+          : keyword === "enum"
+            ? "enum"
+            : "class";
+
+      const isPublic = /^public\s/.test(trimmed);
+      if (isPublic) exportsList.add(name);
+
+      symbols.push({
+        name,
+        kind,
+        signature: trimmed.replace(/\s*\{.*$/, ""),
+        startLine: lineNum,
+        endLine: Math.min(lines.length, lineNum + 20),
+        exported: isPublic,
+      });
+
+      currentClass = name;
+      pendingAnnotations = [];
+      continue;
+    }
+
+    // Methods
+    const methodMatch = trimmed.match(
+      /^(?:public|protected|private)\s+(?:static\s+)?(?:final\s+)?(?:[A-Za-z0-9_<>,\[\]\s?]+?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)\s*(?:throws\s+[^{]+)?\{?/
+    );
+    if (
+      methodMatch &&
+      !["if", "for", "while", "switch", "catch", "return", "new"].includes(methodMatch[1])
+    ) {
+      const name = methodMatch[1];
+      const params = methodMatch[2];
+      symbols.push({
+        name,
+        kind: currentClass ? "method" : "function",
+        signature: `${name}(${params.slice(0, 80)})`,
+        startLine: lineNum,
+        endLine: Math.min(lines.length, lineNum + 15),
+        exported: /^public\s/.test(trimmed),
+        parentName: currentClass ?? undefined,
+      });
+
+      // Spring mapping annotations
+      for (const ann of pendingAnnotations) {
+        const mapMatch = ann.raw.match(
+          /^@(Get|Post|Put|Patch|Delete|Request)Mapping(?:\(\s*(?:value\s*=\s*|path\s*=\s*)?"([^"]*)"|\(\s*\))?/
+        );
+        if (mapMatch) {
+          const method = mapMatch[1] === "Request" ? "ALL" : mapMatch[1].toUpperCase();
+          const subPath = mapMatch[2] ?? "";
+          apiEndpoints.push({
+            method,
+            path: `${classBasePath}${subPath}` || "/",
+            handler: name,
+            line: ann.line,
+            kind: "server_route",
+          });
+        }
+      }
+      pendingAnnotations = [];
+      continue;
+    }
+
+    if (!trimmed.endsWith("{")) {
+      pendingAnnotations = [];
+    }
+  }
+
+  return {
+    imports,
+    exports: Array.from(exportsList),
+    symbols,
+    apiEndpoints,
+    envVars: Array.from(envVars),
+    dbModels: Array.from(dbModels),
+    externalServices: Array.from(externalServices),
+    analysisStatus: "parsed",
+    parseNotes:
+      "Structural Java analysis (classes, methods, imports, and Spring annotations).",
+  };
+}
