@@ -39,8 +39,11 @@ async function fetchWithHostGuard(
 ): Promise<GuardedResponse> {
   let currentUrl = initialUrl;
   let currentHeaders = { ...headers };
+  const deadline = Date.now() + timeoutMs;
 
   for (let hop = 0; hop <= maxRedirects; hop++) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) throw timeoutError();
     let parsed: URL;
     try {
       parsed = new URL(currentUrl);
@@ -64,7 +67,7 @@ async function fetchWithHostGuard(
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timer = setTimeout(() => controller.abort(), remainingMs);
     let response: Response;
     try {
       response = await fetch(currentUrl, {
@@ -78,6 +81,12 @@ async function fetchWithHostGuard(
         throw timeoutError();
       }
       throw networkError("Could not reach GitHub.");
+    }
+
+    if (controller.signal.aborted) {
+      await cancelResponseBody(response);
+      clearTimeout(timer);
+      throw timeoutError();
     }
 
     if (response.status >= 300 && response.status < 400) {
