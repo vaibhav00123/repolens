@@ -1,14 +1,18 @@
 {
   "name": "repolens",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "AI-powered codebase understanding and repository navigation platform",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test \"tests/*.test.js\""
+    "test": "node --test \"tests/*.test.js\"",
+    "benchmark": "node scripts/benchmark.js"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "typescript": "5.9.3"
+  }
 }

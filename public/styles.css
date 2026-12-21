@@ -37,3 +37,11 @@ pre{background:var(--code);border:1px solid var(--border);border-radius:10px;pad
 svg text{fill:var(--text);font-size:11px}
 footer{text-align:center;color:var(--muted);padding:28px;border-top:1px solid var(--border)}
 @media(max-width:760px){#dashboard{flex-direction:column}.sidebar{width:auto}.explorer{grid-template-columns:1fr}.hero h1{font-size:32px}}
+
+.tree details{margin-left:10px}.tree summary{cursor:pointer;padding:4px}
+.code-view{font-family:ui-monospace,Menlo,monospace;font-size:13px;line-height:1.55;overflow:auto;background:var(--code);border:1px solid var(--border);border-radius:10px;padding:10px 0}
+.code-line{display:flex;white-space:pre}.code-line .ln{width:52px;text-align:right;padding-right:14px;color:var(--muted);user-select:none;flex:none}
+.code-line.hl{background:rgba(46,160,67,.18)}.tok-k{color:#ff7b72}.tok-s{color:#a5d6ff}.tok-c{color:#8b98a5;font-style:italic}.tok-n{color:#79c0ff}
+#graph-wrap{overflow:hidden;border:1px solid var(--border);border-radius:12px;background:var(--code);cursor:grab}
+#graph-wrap:active{cursor:grabbing}.node text{pointer-events:none}
+table.stats{border-collapse:collapse}table.stats td,table.stats th{border:1px solid var(--border);padding:6px 10px;text-align:left}

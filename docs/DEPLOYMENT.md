@@ -1,6 +1,6 @@
 # RepoLens — Deployment
 
-RepoLens is a single zero-dependency Node.js app (frontend + API in one
+RepoLens is a single Node.js app (one dependency: typescript for AST parsing) (frontend + API in one
 process), so deployment is deliberately simple.
 
 ## Option A: Render (recommended, one service)
@@ -9,7 +9,7 @@ process), so deployment is deliberately simple.
 2. On Render: **New → Web Service**, connect the repo.
 3. Settings:
    - Runtime: Node
-   - Build command: *(leave empty — no dependencies to install)*
+   - Build command: `npm install`
    - Start command: `npm start`
 4. Environment variables (Render dashboard → Environment):
    - `GEMINI_API_KEY` — optional, enables Gemini answers
@@ -31,8 +31,8 @@ If you want the landing page on Vercel's CDN:
 
 ## Production next steps (not in MVP)
 
-- Persist projects/analysis in Postgres instead of memory.
+- Move SQLite storage to Postgres for multi-instance hosting (store layer is modular). Add authentication/ownership before any public multi-user deployment — current build is single-user.
 - GitHub OAuth for private repositories (never accept pasted tokens).
 - Queue large analyses as background jobs with progress streaming.
 - Cache analyses by repo + commit SHA; incremental re-analysis.
-- Rate-limit import endpoints per IP.
+- Background job queue for very large repos; incremental re-analysis by commit.

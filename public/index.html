@@ -31,12 +31,13 @@
           <input id="zip-input" type="file" accept=".zip">
         </label>
         <button id="demo-btn" type="button">Explore Demo Project</button>
+        <button id="cancel-btn" type="button" hidden>Cancel import</button>
       </div>
       <p id="status" role="status"></p>
       <ol id="progress" class="progress" hidden>
-        <li>Repository received</li><li>Fetching files</li><li>Identifying languages</li>
-        <li>Building dependency index</li><li>Detecting project structure</li>
-        <li>Generating architecture</li><li>Preparing documentation</li><li>Analysis completed</li>
+        <li>Repository discovery</li><li>File retrieval</li><li>File filtering</li><li>Language detection</li>
+        <li>Parsing</li><li>Symbol extraction</li><li>Dependency resolution</li><li>API detection</li>
+        <li>Graph generation</li><li>Search indexing</li><li>Final validation</li>
       </ol>
     </div>
   </section>
@@ -57,9 +58,11 @@
       <li>Public repositories only. Private repo support (GitHub OAuth) is a future feature — RepoLens never asks for your token.</li>
       <li>Imported code is never executed and package install scripts never run.</li>
       <li><code>.env</code> values are never read; only variable names from <code>.env.example</code> are shown.</li>
-      <li>Limits: 400 files, 200KB per file, ZIP 15MB. Excluded files are reported, not silently dropped.</li>
+      <li>Limits (configurable, shown after import): 400 files, 200KB per file, ZIP 15MB / 64MB decompressed. Excluded and skipped files are reported with reasons, never silently dropped.</li>
+      <li><strong>Single-user local mode:</strong> projects persist in local SQLite, but there is no login or multi-user isolation yet — do not expose this instance publicly as multi-tenant.</li>
     </ul>
   </section>
+  <section class="section"><h2>Saved projects</h2><div id="saved-projects"><p class="muted">Loading…</p></div></section>
 </main>
 
 <main id="dashboard" hidden>

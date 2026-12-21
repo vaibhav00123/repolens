@@ -25,6 +25,36 @@ project, a client's repo, or a first open-source contribution.
    change checklist.
 7. Then paste your own public GitHub repo URL and repeat.
 
+## RepoLens 2.0 highlights
+
+- **AST parsing** for JS/TS (TypeScript Compiler API); structural parsers
+  for Python/Java with honest coverage labels. Exact symbol lines.
+- **Evidence-carrying dependencies**: verified / inferred / unresolved /
+  external, each with source line and resolution method. No keyword edges.
+- **Reconciling statistics** + analysis coverage panel; partial analysis
+  is labelled partial with reasons.
+- **Layered architecture graph** (modules/files/functions/API views,
+  pan/zoom/search/filter, node+edge evidence), evidence-based code flows.
+- **BM25 Ask** over symbol chunks with validated `file:line` citations.
+- **SQLite persistence** — projects survive restarts; delete from landing.
+- **Single-user local mode**: no login/multi-tenancy yet. Do not expose
+  publicly as multi-tenant. See docs/AUDIT.md, docs/ARCHITECTURE.md,
+  docs/CHANGELOG.md, docs/TEST_REPORT.md.
+
+## Run it
+
+```bash
+npm install
+npm start          # http://localhost:3000
+npm test           # 22 tests
+npm run benchmark  # measured analysis/search timings
+```
+
+Requires Node >= 22 (built-in node:sqlite). Optional env: `GEMINI_API_KEY`
+(AI answers; without it deterministic evidence mode), `GITHUB_TOKEN`
+(raises GitHub rate limits), `REPOLENS_DATA_DIR`, limit overrides in
+`src/config.js`. Never commit a real `.env`.
+
 ## Features
 
 - **Import**: public GitHub URL, ZIP upload (15MB, path-traversal protected),
@@ -55,7 +85,7 @@ project, a client's repo, or a first open-source contribution.
 ## How it works
 
 ```
-Browser (public/)                Node server (src/app.js, zero dependencies)
+Browser (public/)                Node server (src/app.js + TypeScript parser)
   import form / dashboard  --->    POST /api/demo
                                    POST /api/import/github   (GitHub API + raw files)
                                    POST /api/import/zip      (src/zip.js, zlib)

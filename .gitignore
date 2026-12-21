@@ -3,3 +3,7 @@ node_modules/
 *.log
 coverage/
 .DS_Store
+data/
+*.db
+*.db-wal
+*.db-shm
