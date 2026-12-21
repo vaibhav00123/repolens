@@ -3,6 +3,7 @@ import JSZip from "jszip";
 import {
   isAllowedGitHubHost,
   isSensitiveFile,
+  LIMITS,
   redactSecretsInContent,
   sanitizeArchivePath,
   validateGitHubUrl,
@@ -49,6 +50,29 @@ describe("Security & URL Validation", () => {
     expect(sanitizeArchivePath("repo-main/src/index.ts")).toBe("repo-main/src/index.ts");
   });
 
+  it("detects nested and environment-specific .env files without treating templates as secrets", () => {
+    const sensitivePaths = [
+      ".env.local",
+      ".env.development.local",
+      ".env.production.local",
+      ".env.test.local",
+      "backend/.env.staging.local",
+      "apps/api/.env.preview",
+    ];
+
+    for (const filePath of sensitivePaths) {
+      expect(isSensitiveFile(filePath)).toBe(true);
+      const redacted = redactSecretsInContent(filePath, "DATABASE_URL=top-secret-value");
+      expect(redacted.wasRedacted).toBe(true);
+      expect(redacted.content).toContain("DATABASE_URL=[REDACTED]");
+      expect(redacted.content).not.toContain("top-secret-value");
+    }
+
+    expect(isSensitiveFile(".env.example")).toBe(false);
+    expect(isSensitiveFile("backend/.env.sample")).toBe(false);
+    expect(isSensitiveFile(".env.template")).toBe(false);
+  });
+
   it("redacts real .env values while preserving variable names and leaves templates intact", () => {
     expect(isSensitiveFile(".env")).toBe(true);
     expect(isSensitiveFile("backend/.env.production")).toBe(true);
@@ -89,6 +113,87 @@ describe("ZIP Extraction Validation", () => {
     expect(result.files.map((f) => f.path).sort()).toEqual(["README.md", "src/index.ts"]);
     expect(result.excluded.some((e) => e.reason.includes("unsafe"))).toBe(true);
     expect(result.excluded.some((e) => e.reason.includes("Excluded directory"))).toBe(true);
+  });
+
+  it("streams a highly-compressible oversized file only up to the per-file limit", async () => {
+    const originalMaxFileBytes = LIMITS.maxFileBytes;
+    try {
+      LIMITS.maxFileBytes = 32;
+      const zip = new JSZip();
+      zip.file("repo-main/src/huge.txt", "x".repeat(500_000));
+      const archive = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+
+      const result = await extractZipSafely(archive);
+
+      expect(result.files).toHaveLength(0);
+      expect(result.excluded.some((entry) => entry.reason.includes("file exceeds maximum analysis size"))).toBe(true);
+    } finally {
+      LIMITS.maxFileBytes = originalMaxFileBytes;
+    }
+  });
+
+  it("enforces the actual decompressed size when ZIP size metadata understates it", async () => {
+    const originalMaxFileBytes = LIMITS.maxFileBytes;
+    try {
+      LIMITS.maxFileBytes = 32;
+      const zip = new JSZip();
+      zip.file("repo-main/src/understated.txt", "x".repeat(500_000));
+      const generated = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+      const archive = Buffer.from(generated);
+      const fileName = Buffer.from("repo-main/src/understated.txt");
+      const centralNameOffset = archive.lastIndexOf(fileName);
+      const centralHeader = centralNameOffset - 46;
+      expect(centralNameOffset).toBeGreaterThanOrEqual(0);
+      expect(archive.subarray(centralHeader, centralHeader + 4)).toEqual(
+        Buffer.from([0x50, 0x4b, 0x01, 0x02])
+      );
+
+      // Lie about the central-directory uncompressed size while leaving payload intact.
+      archive.writeUInt32LE(1, centralHeader + 24);
+
+      const result = await extractZipSafely(archive);
+
+      expect(result.files).toHaveLength(0);
+      expect(result.excluded.some((entry) => entry.reason.includes("file exceeds maximum analysis size"))).toBe(true);
+    } finally {
+      LIMITS.maxFileBytes = originalMaxFileBytes;
+    }
+  });
+
+  it("stops extraction at the aggregate uncompressed-size limit", async () => {
+    const originalMaxFileBytes = LIMITS.maxFileBytes;
+    const originalMaxTotal = LIMITS.maxTotalUncompressedBytes;
+    try {
+      LIMITS.maxFileBytes = 64;
+      LIMITS.maxTotalUncompressedBytes = 64;
+
+      const zip = new JSZip();
+      zip.file("repo-main/first.txt", "a".repeat(40));
+      zip.file("repo-main/second.txt", "b".repeat(40));
+      const archive = await zip.generateAsync({ type: "nodebuffer" });
+
+      const result = await extractZipSafely(archive);
+
+      expect(result.files.map((file) => file.path)).toEqual(["first.txt"]);
+      expect(result.excluded.some((entry) => entry.reason.includes("repository uncompressed size limit"))).toBe(true);
+    } finally {
+      LIMITS.maxFileBytes = originalMaxFileBytes;
+      LIMITS.maxTotalUncompressedBytes = originalMaxTotal;
+    }
+  });
+
+  it("verifies each streamed file CRC without eagerly decompressing all ZIP entries", async () => {
+    const zip = new JSZip();
+    zip.file("repo-main/README.md", "hello", { compression: "STORE" });
+    const original = await zip.generateAsync({ type: "nodebuffer", compression: "STORE" });
+    const corrupted = Buffer.from(original);
+    const contentOffset = corrupted.indexOf(Buffer.from("hello"));
+    expect(contentOffset).toBeGreaterThanOrEqual(0);
+    corrupted[contentOffset] = "j".charCodeAt(0);
+
+    await expect(extractZipSafely(corrupted)).rejects.toMatchObject({
+      detail: { code: "CORRUPTED_ZIP" },
+    });
   });
 
   it("rejects empty and corrupted ZIP buffers with recoverable RepoLensError", async () => {
