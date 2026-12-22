@@ -5,6 +5,7 @@ import { retrieveRelevantChunks, verifyCitations } from "@/lib/retrieval";
 import { generateRepoAnswer } from "@/lib/ai/provider";
 import { errorToResponse } from "@/lib/apiHelpers";
 import { truncate } from "@/lib/utils";
+import { requireProjectAccess } from "@/lib/authz";
 
 export const maxDuration = 120;
 
