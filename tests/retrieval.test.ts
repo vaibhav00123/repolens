@@ -64,17 +64,11 @@ describe("Retrieved evidence ranges and AI citation parsing", () => {
     }]);
   });
 
-  it("defaults a path-only citation to the retrieved excerpt range", () => {
-    const citations = parseCitationsFromText(
+  it("rejects a path-only citation without an explicit line range", () => {
+    expect(parseCitationsFromText(
       "See `src/auth.ts` for the implementation.",
       [makeChunk()]
-    );
-
-    expect(citations[0]).toMatchObject({
-      filePath: "src/auth.ts",
-      startLine: 10,
-      endLine: 14,
-    });
+    )).toEqual([]);
   });
 
   it("rejects out-of-range lines, paths not retrieved, and basename-only citations", () => {
