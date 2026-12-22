@@ -11,6 +11,8 @@ export async function POST(
 ) {
   try {
     const { id } = await context.params;
+    const access = await requireProjectAccess(id);
+    if (!access.ok) return access.response;
     const project = await prisma.project.findUnique({ where: { id } });
     if (!project) {
       return NextResponse.json({ error: { message: "Project not found" } }, { status: 404 });
