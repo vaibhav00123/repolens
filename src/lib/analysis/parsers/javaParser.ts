@@ -21,7 +21,6 @@ function findDeclarationEndLine(lines: string[], startLineIndex: number): number
       const next = line[i + 1];
       const third = line[i + 2];
 
-      if (state === "lineComment") break;
       if (state === "blockComment") {
         if (current === "*" && next === "/") {
           state = "code";
