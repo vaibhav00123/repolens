@@ -196,6 +196,43 @@ describe("ZIP Extraction Validation", () => {
     });
   });
 
+  it("skips binary/media and lockfiles before decompression without spending the size budget", async () => {
+    const originalMaxTotal = LIMITS.maxTotalUncompressedBytes;
+    try {
+      // Budget fits only the small source file; the large binary and
+      // lockfile must be skipped pre-decompression, not counted.
+      LIMITS.maxTotalUncompressedBytes = 64;
+      const zip = new JSZip();
+      zip.file("repo-main/assets/logo.png", "x".repeat(100_000));
+      zip.file("repo-main/package-lock.json", "x".repeat(100_000));
+      zip.file("repo-main/src/index.ts", "export const ok = true;");
+      const archive = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+
+      const result = await extractZipSafely(archive);
+
+      expect(result.files.map((f) => f.path)).toEqual(["src/index.ts"]);
+      expect(result.excluded.some((e) => e.path.endsWith("logo.png"))).toBe(true);
+      expect(result.excluded.some((e) => e.path.endsWith("package-lock.json"))).toBe(true);
+    } finally {
+      LIMITS.maxTotalUncompressedBytes = originalMaxTotal;
+    }
+  });
+
+  it("enforces a caller-supplied archive cap (GitHub import path)", async () => {
+    const zip = new JSZip();
+    zip.file("repo-main/README.md", "hello ".repeat(1000));
+    const archive = await zip.generateAsync({ type: "nodebuffer" });
+
+    await expect(
+      extractZipSafely(archive, { maxArchiveBytes: 16 })
+    ).rejects.toMatchObject({ detail: { code: "ZIP_TOO_LARGE" }, statusCode: 413 });
+
+    const result = await extractZipSafely(archive, {
+      maxArchiveBytes: LIMITS.maxGitHubArchiveBytes,
+    });
+    expect(result.files).toHaveLength(1);
+  });
+
   it("rejects empty and corrupted ZIP buffers with recoverable RepoLensError", async () => {
     await expect(extractZipSafely(Buffer.alloc(0))).rejects.toThrow(/empty/i);
     await expect(extractZipSafely(Buffer.from("not a zip file"))).rejects.toThrow(/Could not read/i);

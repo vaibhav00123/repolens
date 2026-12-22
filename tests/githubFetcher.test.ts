@@ -55,7 +55,7 @@ describe("GitHub repository archive download", () => {
   it("rejects an archive immediately when Content-Length exceeds the configured limit", async () => {
     mockGitHubFetch(
       new Response(new Uint8Array([1]), {
-        headers: { "content-length": String(LIMITS.maxZipBytes + 1) },
+        headers: { "content-length": String(LIMITS.maxGitHubArchiveBytes + 1) },
       })
     );
 
@@ -66,10 +66,13 @@ describe("GitHub repository archive download", () => {
   });
 
   async function expectActualSizeLimit(contentLength?: string): Promise<void> {
+    // Shrink the cap so the test does not allocate a 100 MB body.
+    const originalCap = LIMITS.maxGitHubArchiveBytes;
+    LIMITS.maxGitHubArchiveBytes = 1024;
     let cancelled = false;
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
-        controller.enqueue(new Uint8Array(LIMITS.maxZipBytes));
+        controller.enqueue(new Uint8Array(LIMITS.maxGitHubArchiveBytes));
         controller.enqueue(new Uint8Array(1));
       },
       cancel() {
@@ -79,11 +82,15 @@ describe("GitHub repository archive download", () => {
     const headers = contentLength ? { "content-length": contentLength } : undefined;
     mockGitHubFetch(new Response(stream, { headers }));
 
-    await expect(fetchPublicGitHubRepo(REPOSITORY_URL)).rejects.toMatchObject({
-      detail: { code: "REPOSITORY_TOO_LARGE" },
-      statusCode: 413,
-    });
-    expect(cancelled).toBe(true);
+    try {
+      await expect(fetchPublicGitHubRepo(REPOSITORY_URL)).rejects.toMatchObject({
+        detail: { code: "REPOSITORY_TOO_LARGE" },
+        statusCode: 413,
+      });
+      expect(cancelled).toBe(true);
+    } finally {
+      LIMITS.maxGitHubArchiveBytes = originalCap;
+    }
   }
 
   it("enforces the actual byte limit when Content-Length is missing", async () => {

@@ -200,7 +200,7 @@ To enable natural-language synthesis in **Ask RepoLens** and **Explain This File
 - **Private GitHub repositories:** GitHub OAuth is used for sign-in and project ownership, not as a repository-content token. Private sources remain ZIP-upload-only unless a separate repository-access permission flow is added.
 - **Static analysis boundary:** Dynamic dispatch, runtime reflection, string-computed imports, and external consumers cannot be resolved statically. Uncertain links are marked `inferred`.
 - **Per-user workspaces:** GitHub sign-in is required. New projects are owned by the signed-in user; project pages and project APIs enforce that ownership. Existing unowned development projects can be adopted only through the explicit initial-owner setting.
-- **Ingestion caps (configurable via env):** Default max 25 MB ZIP, 600 indexed source files, 300 KB per file, 40 MB uncompressed total.
+- **Ingestion caps (configurable via env):** GitHub import archive max 100 MB (`REPOLENS_MAX_GITHUB_ARCHIVE_MB`), ZIP upload max 25 MB (`REPOLENS_MAX_ZIP_MB`; on Vercel the platform caps request bodies at 4.5 MB, so use GitHub import for larger repos), 1000 indexed source files, 300 KB per file, 80 MB retained uncompressed source total. Binary/media/lockfiles are skipped before decompression and do not count toward the total.
 
 ---
 

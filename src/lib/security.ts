@@ -2,12 +2,22 @@ import path from "node:path";
 import { RepoLensError } from "./types";
 
 export const LIMITS = {
+  // ZIP uploaded through the browser. Note: on Vercel the platform itself
+  // caps function request bodies at 4.5 MB, so hosted ZIP uploads above
+  // that never reach this code — GitHub import is the large-repo path.
   maxZipBytes: (Number(process.env.REPOLENS_MAX_ZIP_MB) || 25) * 1024 * 1024,
-  maxFiles: Number(process.env.REPOLENS_MAX_FILES) || 600,
+  // Archive downloaded server-side from GitHub (not subject to the
+  // request-body cap). Streamed with a bounded reader, so memory stays
+  // capped at this size even for hostile archives.
+  maxGitHubArchiveBytes:
+    (Number(process.env.REPOLENS_MAX_GITHUB_ARCHIVE_MB) || 100) * 1024 * 1024,
+  maxFiles: Number(process.env.REPOLENS_MAX_FILES) || 1000,
   maxFileBytes: Number(process.env.REPOLENS_MAX_FILE_BYTES) || 300 * 1024,
+  // Retained (post-skip) uncompressed source. Binary/media/lockfiles are
+  // skipped before decompression and do not count against this budget.
   maxTotalUncompressedBytes:
-    (Number(process.env.REPOLENS_MAX_TOTAL_MB) || 40) * 1024 * 1024,
-  maxZipEntries: 5000,
+    (Number(process.env.REPOLENS_MAX_TOTAL_MB) || 80) * 1024 * 1024,
+  maxZipEntries: 20000,
 };
 
 export interface ParsedGitHubUrl {
