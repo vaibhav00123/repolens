@@ -10,6 +10,8 @@ export async function GET(
 ) {
   try {
     const { id } = await context.params;
+    const access = await requireProjectAccess(id);
+    if (!access.ok) return access.response;
     const flows = await prisma.codeFlow.findMany({
       where: { projectId: id },
       orderBy: { title: "asc" },
