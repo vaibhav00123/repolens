@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AIProviderError, fetchAIProviderJson, generateRepoAnswer } from "@/lib/ai/provider";
+import { AIProviderError, fetchAIProviderJson, generateFileExplanation, generateRepoAnswer } from "@/lib/ai/provider";
 import type { RetrievedChunk } from "@/lib/retrieval";
 
 afterEach(() => {
@@ -120,6 +120,38 @@ describe("AI provider request reliability", () => {
       startLine: 4,
       endLine: 5,
       symbolName: "authenticate",
+    }]);
+  });
+
+
+  it("falls back to indexed structural metadata when file explanation provider calls fail", async () => {
+    vi.stubEnv("AI_PROVIDER", "openai");
+    vi.stubEnv("OPENAI_API_KEY", "test-key");
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("network unavailable")));
+
+    const result = await generateFileExplanation({
+      projectName: "Example",
+      filePath: "src/auth.ts",
+      language: "TypeScript",
+      category: "service",
+      content: "export function authenticate() {\\n  return true;\\n}",
+      symbols: [{
+        name: "authenticate",
+        kind: "function",
+        startLine: 1,
+        endLine: 2,
+      }],
+      imports: [],
+      dependents: [],
+    });
+
+    expect(result.providerUsed).toBe("static-analysis-fallback");
+    expect(result.explanation).toContain("AI provider temporarily unavailable");
+    expect(result.sources).toEqual([{
+      filePath: "src/auth.ts",
+      startLine: 1,
+      endLine: 2,
+      verified: true,
     }]);
   });
 
