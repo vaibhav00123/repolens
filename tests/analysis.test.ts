@@ -713,3 +713,141 @@ describe("Function-level code flow tracing", () => {
     ]);
   });
 });
+
+
+describe("Python and Java function call flow tracing", () => {
+  it("traces a Python imported function call", () => {
+    const files = [
+      {
+        path: "app/routes/login.py",
+        name: "login.py",
+        category: "frontend" as const,
+        language: "Python",
+        content: [
+          "from app.services.session import create_session as submit",
+          "def handle_login():",
+          "    return submit()",
+        ].join("\n"),
+        imports: [{
+          specifier: "app.services.session",
+          names: ["create_session"],
+          localNames: ["submit"],
+          line: 1,
+          resolvedPath: "app/services/session.py",
+        }],
+        symbols: [{
+          name: "handle_login",
+          kind: "function" as const,
+          startLine: 2,
+          endLine: 3,
+          exported: true,
+        }],
+        apiEndpoints: [],
+      },
+      {
+        path: "app/services/session.py",
+        name: "session.py",
+        category: "service" as const,
+        language: "Python",
+        content: "def create_session():\n    return True",
+        imports: [],
+        symbols: [{
+          name: "create_session",
+          kind: "function" as const,
+          startLine: 1,
+          endLine: 2,
+          exported: true,
+        }],
+        apiEndpoints: [],
+      },
+    ];
+
+    const flows = detectCodeFlows(files, [], []);
+    expect(flows).toHaveLength(1);
+    expect(flows[0].steps.map((step) => step.symbolName)).toEqual([
+      "handle_login",
+      "create_session",
+    ]);
+  });
+
+  it("traces a Java class method invocation through an imported class", () => {
+    const files = [
+      {
+        path: "src/LoginController.java",
+        name: "LoginController.java",
+        category: "frontend" as const,
+        language: "Java",
+        content: [
+          "import com.demo.AuthService;",
+          "public class LoginController {",
+          "  public void login() {",
+          "    AuthService.authenticate();",
+          "  }",
+          "}",
+        ].join("\n"),
+        imports: [{
+          specifier: "com.demo.AuthService",
+          names: ["AuthService"],
+          line: 1,
+          resolvedPath: "src/AuthService.java",
+        }],
+        symbols: [
+          {
+            name: "LoginController",
+            kind: "class" as const,
+            startLine: 2,
+            endLine: 6,
+            exported: true,
+          },
+          {
+            name: "login",
+            kind: "method" as const,
+            startLine: 3,
+            endLine: 5,
+            exported: true,
+            parentName: "LoginController",
+          },
+        ],
+        apiEndpoints: [],
+      },
+      {
+        path: "src/AuthService.java",
+        name: "AuthService.java",
+        category: "service" as const,
+        language: "Java",
+        content: [
+          "package com.demo;",
+          "public class AuthService {",
+          "  public void authenticate() {}",
+          "}",
+        ].join("\n"),
+        imports: [],
+        symbols: [
+          {
+            name: "AuthService",
+            kind: "class" as const,
+            startLine: 2,
+            endLine: 4,
+            exported: true,
+          },
+          {
+            name: "authenticate",
+            kind: "method" as const,
+            startLine: 3,
+            endLine: 3,
+            exported: true,
+            parentName: "AuthService",
+          },
+        ],
+        apiEndpoints: [],
+      },
+    ];
+
+    const flows = detectCodeFlows(files, [], []);
+    expect(flows).toHaveLength(1);
+    expect(flows[0].steps.map((step) => step.symbolName)).toEqual([
+      "login",
+      "authenticate",
+    ]);
+  });
+});
