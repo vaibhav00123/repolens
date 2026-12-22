@@ -710,11 +710,13 @@ export async function generateFileExplanation(input: {
   ].join("\n");
 
   let explanation: string;
+  let providerUsed = `${status.provider}:${status.model}`;
   try {
     explanation = await callConfiguredProvider(status, systemPrompt, [
       { role: "user", content: prompt },
     ]);
   } catch {
+    providerUsed = "static-analysis-fallback";
     const symbolList = input.symbols.slice(0, 12).map((symbol) =>
       "- " + symbol.name + " (" + symbol.kind + ", lines " +
       symbol.startLine + "-" + symbol.endLine + ")"
@@ -749,7 +751,7 @@ export async function generateFileExplanation(input: {
   return {
     explanation,
     isConfigured: true,
-    providerUsed: `${status.provider}:${status.model}`,
+    providerUsed,
     sources: [{ filePath: input.filePath, startLine: sLine, endLine: citedEndLine, verified: true }],
   };
 }
