@@ -108,15 +108,18 @@ export function getAIProviderStatus(): AIProviderStatus {
 }
 
 function buildEvidenceContext(chunks: RetrievedChunk[]): string {
-  const sections = chunks.flatMap((chunk) => {
+  const sections: string[] = [];
+  for (const [index, chunk] of chunks.entries()) {
     const evidence = getChunkEvidenceExcerpt(chunk);
-    if (!evidence) return [];
-    return [
-      `[Source ${sections.length + 1}] File: ${chunk.filePath} (lines ${evidence.startLine}-${evidence.endLine}${chunk.symbolName ? `, symbol: ${chunk.symbolName}` : ""})\\n\\`\\`\\`\\n${evidence.content}\\n\\`\\`\\``
-    ];
-  });
+    if (!evidence) continue;
+    const label =
+      "[Source " + (index + 1) + "] File: " + chunk.filePath +
+      " (lines " + evidence.startLine + "-" + evidence.endLine +
+      (chunk.symbolName ? ", symbol: " + chunk.symbolName : "") + ")";
+    sections.push(label + "\n<source>\n" + evidence.content + "\n</source>");
+  }
   return sections.length > 0
-    ? sections.join("\\n\\n")
+    ? sections.join("\n\n")
     : "(No complete source lines were available in the retrieved evidence.)";
 }
 
@@ -133,17 +136,24 @@ export function parseCitationsFromText(
 
   const results: Array<{ filePath: string; startLine: number; endLine: number; symbolName?: string }> = [];
   const seen = new Set<string>();
+  const tick = String.fromCharCode(96);
+  let cursor = 0;
 
-  // The model must cite an exact retrieved path in backticks, with an optional
-  // line range immediately after it. Basename-only citations are deliberately rejected.
-  for (const match of text.matchAll(/`([^`\\r\\n]+)`/g)) {
-    const filePath = match[1].trim();
+  // Require an exact retrieved path between backtick characters. Basename-only citations are rejected.
+  while (cursor < text.length) {
+    const open = text.indexOf(tick, cursor);
+    if (open < 0) break;
+    const close = text.indexOf(tick, open + 1);
+    if (close < 0) break;
+
+    const filePath = text.slice(open + 1, close).trim();
+    cursor = close + 1;
     const candidates = allowedPaths.get(filePath);
     if (!candidates?.length) continue;
 
-    const afterPath = text.slice((match.index ?? 0) + match[0].length);
-    const rangeMatch = afterPath.match(/^\\s*\\(\\s*lines?\\s+(\\d+)(?:\\s*[–-]\\s*(\\d+))?\\s*\\)/i);
-    const lineMatch = afterPath.match(/^\\s*:\\s*(\\d+)/);
+    const afterPath = text.slice(cursor);
+    const rangeMatch = afterPath.match(/^\s*\(\s*lines?\s+(\d+)(?:\s*[–-]\s*(\d+))?\s*\)/i);
+    const lineMatch = afterPath.match(/^\s*:\s*(\d+)/);
 
     const requestedStart = rangeMatch
       ? Number(rangeMatch[1])
@@ -172,7 +182,7 @@ export function parseCitationsFromText(
     if (!evidence) continue;
     const startLine = requestedStart ?? evidence.startLine;
     const endLine = requestedEnd ?? evidence.endLine;
-    const key = `${filePath}:${startLine}-${endLine}`;
+    const key = filePath + ":" + startLine + "-" + endLine;
     if (seen.has(key)) continue;
     seen.add(key);
 
