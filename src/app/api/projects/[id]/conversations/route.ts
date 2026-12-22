@@ -10,6 +10,8 @@ export async function GET(
 ) {
   try {
     const { id } = await context.params;
+    const access = await requireProjectAccess(id);
+    if (!access.ok) return access.response;
     const conversations = await prisma.conversation.findMany({
       where: { projectId: id },
       orderBy: { updatedAt: "desc" },
@@ -38,6 +40,8 @@ export async function POST(
 ) {
   try {
     const { id } = await context.params;
+    const access = await requireProjectAccess(id);
+    if (!access.ok) return access.response;
     const conv = await prisma.conversation.create({
       data: { projectId: id, title: "New Conversation" },
     });
