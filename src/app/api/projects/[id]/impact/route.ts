@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { computeFileImpact } from "@/lib/impact";
 import { errorToResponse } from "@/lib/apiHelpers";
+import { requireProjectAccess } from "@/lib/authz";
 
 export async function GET(
   req: Request,
