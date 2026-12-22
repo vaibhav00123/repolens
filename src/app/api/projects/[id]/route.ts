@@ -10,6 +10,7 @@ import type {
   PackageDependency,
   SetupGuideData,
 } from "@/lib/types";
+import { requireProjectAccess } from "@/lib/authz";
 
 export async function GET(
   _req: Request,
