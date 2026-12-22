@@ -192,7 +192,7 @@ export interface SourceCitation {
   endLine?: number;
   symbolName?: string;
   excerpt?: string;
-  /** True when the exact file and line range were present in retrieved evidence and match the stored file; not a semantic-entailment guarantee. */
+  /** True when the exact file and line range were present in the supplied source evidence and match the stored file; not a semantic-entailment guarantee. */
   verified: boolean;
 }
 
