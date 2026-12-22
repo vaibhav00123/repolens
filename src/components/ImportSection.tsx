@@ -159,7 +159,7 @@ export function ImportSection({ onImported }: ImportSectionProps) {
           data.error ?? {
             code: "ZIP_IMPORT_FAILED",
             message: "ZIP archive analysis failed.",
-            recoveryAction: "Verify the ZIP is valid and under 25 MB, then retry.",
+            recoveryAction: "Verify the ZIP is valid. On the hosted site uploads are capped near 4.5 MB by the platform — for larger repositories use GitHub import (up to 100 MB).",
             retryable: true,
           }
         );
@@ -327,7 +327,7 @@ export function ImportSection({ onImported }: ImportSectionProps) {
                   Drop a repository .zip archive here, or click to browse
                 </p>
                 <p className="mt-1 text-xs text-[var(--text-muted)]">
-                  Max 25 MB ZIP · Up to 600 indexed source files · Path traversal &amp; zip-bomb protected
+                  GitHub import up to 100 MB · ZIP upload up to 25 MB (hosted site: ~4.5 MB platform cap) · Up to 1000 indexed source files · Path traversal &amp; zip-bomb protected
                 </p>
               </>
             )}

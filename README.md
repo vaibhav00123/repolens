@@ -200,7 +200,7 @@ To enable natural-language synthesis in **Ask RepoLens** and **Explain This File
 - **Private GitHub repositories:** GitHub OAuth is used for sign-in and project ownership, not as a repository-content token. Private sources remain ZIP-upload-only unless a separate repository-access permission flow is added.
 - **Static analysis boundary:** Dynamic dispatch, runtime reflection, string-computed imports, and external consumers cannot be resolved statically. Uncertain links are marked `inferred`.
 - **Per-user workspaces:** GitHub sign-in is required. New projects are owned by the signed-in user; project pages and project APIs enforce that ownership. Existing unowned development projects can be adopted only through the explicit initial-owner setting.
-- **Ingestion caps (configurable via env):** Default max 25 MB ZIP, 600 indexed source files, 300 KB per file, 40 MB uncompressed total.
+- **Ingestion caps (configurable via env):** GitHub import archive max 100 MB (`REPOLENS_MAX_GITHUB_ARCHIVE_MB`), ZIP upload max 25 MB (`REPOLENS_MAX_ZIP_MB`; on Vercel the platform caps request bodies at 4.5 MB, so use GitHub import for larger repos), 1000 indexed source files, 300 KB per file, 80 MB retained uncompressed source total. Binary/media/lockfiles are skipped before decompression and do not count toward the total.
 
 ---
 
@@ -221,9 +221,14 @@ To enable natural-language synthesis in **Ask RepoLens** and **Explain This File
 ```bash
 npm run typecheck   # TypeScript strict check
 npm run lint        # ESLint
-npm test            # Vitest unit & integration suites
+npm test            # Vitest suites (runs prisma generate first via pretest)
 npm run build       # Production Next.js build
 ```
+
+Integration tests write real rows, so they run only when `TEST_DATABASE_URL`
+points at a throwaway database (for example a Neon dev branch with the schema
+pushed via `npx prisma db push`). Without it they are skipped — they never
+write to `DATABASE_URL`, which on a deployed setup is production.
 
 ---
 
@@ -252,4 +257,4 @@ Copy `.env.example` to `.env` and fill in private values. Keep `.env` local and 
 
 Production runs on **Vercel + Neon PostgreSQL**. The step-by-step walkthrough — Neon project, Vercel import, every environment variable, the production GitHub OAuth callback, and the one-time `prisma db push` — is in [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
 
-Note: `npm test` includes integration tests that write to the database in `DATABASE_URL`, so point local tests at a Neon **dev branch**, never at production.
+Note: integration tests write real rows and run only against `TEST_DATABASE_URL` (a Neon **dev branch**, never production); without it they are skipped.

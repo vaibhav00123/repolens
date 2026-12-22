@@ -2,6 +2,9 @@ import { isAllowedGitHubHost, LIMITS, validateGitHubUrl } from "../security";
 import { RepoLensError, type ExcludedFileEntry, type RawRepoFile } from "../types";
 import { extractZipSafely } from "./zipExtractor";
 
+/** Deadline for downloading a repository archive, body included. */
+export const GITHUB_ARCHIVE_TIMEOUT_MS = 120_000;
+
 export interface GitHubFetchResult {
   owner: string;
   repo: string;
@@ -52,13 +55,15 @@ function networkError(message = "Could not download the repository archive from 
 }
 
 function tooLargeError(reportedBytes?: number): RepoLensError {
+  const limitMb = Math.round(LIMITS.maxGitHubArchiveBytes / (1024 * 1024));
   return new RepoLensError({
     code: "REPOSITORY_TOO_LARGE",
-    message: "Repository archive exceeds the maximum download size for analysis.",
+    message: `Repository archive exceeds the ${limitMb} MB GitHub import limit.`,
     reason: reportedBytes !== undefined
-      ? `Archive is at least ${reportedBytes} bytes; the limit is ${LIMITS.maxZipBytes} bytes.`
-      : `The limit is ${LIMITS.maxZipBytes} bytes.`,
-    recoveryAction: "Remove large assets or generated files, or upload a smaller ZIP archive.",
+      ? `Archive is at least ${(reportedBytes / (1024 * 1024)).toFixed(1)} MB; the limit is ${limitMb} MB.`
+      : `The limit is ${limitMb} MB.`,
+    recoveryAction:
+      "Remove large assets or generated files from the repository, or analyse a smaller repository. Binary/media files are skipped automatically, but they still count toward the archive download size.",
     retryable: false,
   }, 413);
 }
@@ -255,7 +260,7 @@ async function readJson<T>(guarded: GuardedResponse): Promise<T> {
 
 async function readArchiveBounded(guarded: GuardedResponse): Promise<Buffer> {
   const { response, signal } = guarded;
-  const maxZipBytes = Math.max(0, Math.floor(LIMITS.maxZipBytes));
+  const maxZipBytes = Math.max(0, Math.floor(LIMITS.maxGitHubArchiveBytes));
   const rawLength = response.headers.get("content-length");
   const contentLength = rawLength && /^\d+$/.test(rawLength) ? BigInt(rawLength) : null;
 
@@ -390,7 +395,7 @@ export async function fetchPublicGitHubRepo(rawUrl: string): Promise<GitHubFetch
   // 3. Download repository archive (zipball). The timeout remains active while
   // the response body is streamed, not merely until the response headers arrive.
   const zipUrl = "https://api.github.com/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repo) + "/zipball/" + encodeURIComponent(defaultBranch);
-  const zipFetch = await fetchWithHostGuard(zipUrl, headers, 45000);
+  const zipFetch = await fetchWithHostGuard(zipUrl, headers, GITHUB_ARCHIVE_TIMEOUT_MS);
   let buffer: Buffer;
   try {
     handleGitHubStatus(zipFetch.response, owner, repo);
@@ -402,7 +407,9 @@ export async function fetchPublicGitHubRepo(rawUrl: string): Promise<GitHubFetch
     zipFetch.cleanup();
   }
 
-  const extracted = await extractZipSafely(buffer);
+  const extracted = await extractZipSafely(buffer, {
+    maxArchiveBytes: LIMITS.maxGitHubArchiveBytes,
+  });
 
   return {
     owner,

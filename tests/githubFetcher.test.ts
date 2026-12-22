@@ -1,6 +1,9 @@
 import JSZip from "jszip";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchPublicGitHubRepo } from "@/lib/ingestion/githubFetcher";
+import {
+  fetchPublicGitHubRepo,
+  GITHUB_ARCHIVE_TIMEOUT_MS,
+} from "@/lib/ingestion/githubFetcher";
 import { LIMITS } from "@/lib/security";
 
 const REPOSITORY_URL = "https://github.com/example/repo";
@@ -55,7 +58,7 @@ describe("GitHub repository archive download", () => {
   it("rejects an archive immediately when Content-Length exceeds the configured limit", async () => {
     mockGitHubFetch(
       new Response(new Uint8Array([1]), {
-        headers: { "content-length": String(LIMITS.maxZipBytes + 1) },
+        headers: { "content-length": String(LIMITS.maxGitHubArchiveBytes + 1) },
       })
     );
 
@@ -66,10 +69,13 @@ describe("GitHub repository archive download", () => {
   });
 
   async function expectActualSizeLimit(contentLength?: string): Promise<void> {
+    // Shrink the cap so the test does not allocate a 100 MB body.
+    const originalCap = LIMITS.maxGitHubArchiveBytes;
+    LIMITS.maxGitHubArchiveBytes = 1024;
     let cancelled = false;
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
-        controller.enqueue(new Uint8Array(LIMITS.maxZipBytes));
+        controller.enqueue(new Uint8Array(LIMITS.maxGitHubArchiveBytes));
         controller.enqueue(new Uint8Array(1));
       },
       cancel() {
@@ -79,11 +85,15 @@ describe("GitHub repository archive download", () => {
     const headers = contentLength ? { "content-length": contentLength } : undefined;
     mockGitHubFetch(new Response(stream, { headers }));
 
-    await expect(fetchPublicGitHubRepo(REPOSITORY_URL)).rejects.toMatchObject({
-      detail: { code: "REPOSITORY_TOO_LARGE" },
-      statusCode: 413,
-    });
-    expect(cancelled).toBe(true);
+    try {
+      await expect(fetchPublicGitHubRepo(REPOSITORY_URL)).rejects.toMatchObject({
+        detail: { code: "REPOSITORY_TOO_LARGE" },
+        statusCode: 413,
+      });
+      expect(cancelled).toBe(true);
+    } finally {
+      LIMITS.maxGitHubArchiveBytes = originalCap;
+    }
   }
 
   it("enforces the actual byte limit when Content-Length is missing", async () => {
@@ -124,7 +134,9 @@ describe("GitHub repository archive download", () => {
     const assertion = expect(pending).rejects.toMatchObject({
       detail: { code: "GITHUB_TIMEOUT" },
     });
-    await vi.advanceTimersByTimeAsync(45001);
+    // Advance past the archive download deadline (raised to 120s with the
+    // 100 MB import limit); hard-coding the old 45s here made this test hang.
+    await vi.advanceTimersByTimeAsync(GITHUB_ARCHIVE_TIMEOUT_MS + 1);
 
     await assertion;
     expect(cancelled).toBe(true);

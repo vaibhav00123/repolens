@@ -1,6 +1,7 @@
 import JSZip from "jszip";
 import type { Readable } from "node:stream";
 import { LIMITS, sanitizeArchivePath } from "../security";
+import { shouldExcludePath } from "../analysis/exclusions";
 import { RepoLensError, type ExcludedFileEntry, type RawRepoFile } from "../types";
 
 export interface ExtractionResult {
@@ -160,9 +161,19 @@ async function readEntryWithinLimit(
  * Safely extracts repository files from an in-memory ZIP buffer.
  * Protects against path traversal, zip bombs, oversized files, and corrupted archives.
  */
+export interface ExtractZipOptions {
+  /** Compressed-archive cap; defaults to the browser-upload limit. */
+  maxArchiveBytes?: number;
+}
+
 export async function extractZipSafely(
-  zipBuffer: Buffer
+  zipBuffer: Buffer,
+  options: ExtractZipOptions = {}
 ): Promise<ExtractionResult> {
+  const maxArchiveBytes = Math.max(
+    0,
+    Math.floor(options.maxArchiveBytes ?? LIMITS.maxZipBytes)
+  );
   if (zipBuffer.length === 0) {
     throw new RepoLensError({
       code: "EMPTY_ZIP",
@@ -172,15 +183,15 @@ export async function extractZipSafely(
     });
   }
 
-  if (zipBuffer.length > LIMITS.maxZipBytes) {
+  if (zipBuffer.length > maxArchiveBytes) {
     throw new RepoLensError({
       code: "ZIP_TOO_LARGE",
-      message: `ZIP file exceeds the ${Math.round(LIMITS.maxZipBytes / (1024 * 1024))} MB limit.`,
-      reason: `Uploaded archive size is ${(zipBuffer.length / (1024 * 1024)).toFixed(1)} MB.`,
+      message: `Archive exceeds the ${Math.round(maxArchiveBytes / (1024 * 1024))} MB limit.`,
+      reason: `Archive size is ${(zipBuffer.length / (1024 * 1024)).toFixed(1)} MB.`,
       recoveryAction:
-        "Exclude build artifacts (node_modules, dist, .git) before zipping, or increase REPOLENS_MAX_ZIP_MB.",
+        "Exclude build artifacts (node_modules, dist, .git) and large media, or import the repository from GitHub instead.",
       retryable: true,
-    });
+    }, 413);
   }
 
   let zip: JSZip;
@@ -270,14 +281,13 @@ export async function extractZipSafely(
 
     if (!finalPath) continue;
 
-    // Skip generated/dependency folders before opening their decompression streams.
-    const parts = finalPath.split("/");
-    if (
-      parts.slice(0, -1).some((part) =>
-        ["node_modules", ".git", "__MACOSX", "dist", "build", ".next", ".venv", "venv", "vendor", "target"].includes(part)
-      )
-    ) {
-      excluded.push({ path: finalPath, reason: "Excluded directory" });
+    // Skip generated/dependency folders, binary/media assets, lockfiles,
+    // minified bundles and source maps BEFORE opening their decompression
+    // streams, so they neither cost memory nor count against the
+    // uncompressed-size budget. (Size 0: per-file size is enforced below.)
+    const skipReason = shouldExcludePath(finalPath, 0, Number.MAX_SAFE_INTEGER);
+    if (skipReason) {
+      excluded.push({ path: finalPath, reason: skipReason });
       continue;
     }
 
