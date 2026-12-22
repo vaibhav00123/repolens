@@ -92,7 +92,7 @@ describe("Retrieved evidence ranges and AI citation parsing", () => {
     const excerpt = getSourceExcerptWithinBudget(lines, 2, 3, 100);
 
     expect(excerpt).toEqual({
-      content: "second line\\nthird line",
+      content: "second line\nthird line",
       startLine: 2,
       endLine: 3,
     });
