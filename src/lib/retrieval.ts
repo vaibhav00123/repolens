@@ -132,42 +132,130 @@ export async function retrieveRelevantChunks(
 }
 
 /**
- * Verifies AI-produced source citations against real indexed files and line counts
- * so fabricated paths or out-of-range line numbers are never presented as verified.
+ * Returns the exact line range represented by the excerpt sent to the model.
+ * When a chunk is cut at the character budget, a partial final line is excluded.
+ */
+export function getChunkEvidenceExcerpt(
+  chunk: RetrievedChunk,
+  maxChars = 1800
+): { content: string; startLine: number; endLine: number } | null {
+  let excerpt = chunk.content;
+  if (excerpt.length > maxChars) {
+    const bounded = excerpt.slice(0, maxChars);
+    const lastNewline = bounded.lastIndexOf("\n");
+    if (lastNewline < 0) return null;
+    excerpt = bounded.slice(0, lastNewline);
+  }
+
+  if (!excerpt) return null;
+  const visibleLineCount = excerpt.split(/\r?\n/).length;
+  const endLine = Math.min(chunk.endLine, chunk.startLine + visibleLineCount - 1);
+  if (endLine < chunk.startLine) return null;
+
+  return {
+    content: excerpt,
+    startLine: chunk.startLine,
+    endLine,
+  };
+}
+
+type CitationInput = {
+  filePath: string;
+  startLine?: number;
+  endLine?: number;
+  symbolName?: string;
+};
+
+function findCoveringChunk(
+  citation: CitationInput,
+  allowedChunks: RetrievedChunk[],
+  startLine: number,
+  endLine: number
+): RetrievedChunk | undefined {
+  return allowedChunks.find((chunk) =>
+    chunk.filePath === citation.filePath &&
+    startLine >= chunk.startLine &&
+    endLine <= chunk.endLine &&
+    (!citation.symbolName || !chunk.symbolName || citation.symbolName === chunk.symbolName)
+  );
+}
+
+/**
+ * Verifies that a citation comes from a retrieved chunk in this project, that its
+ * line range exists, and that the indexed excerpt exactly matches the stored file.
+ * This checks source provenance, not semantic entailment of an AI-generated claim.
  */
 export async function verifyCitations(
   projectId: string,
-  citations: Array<{ filePath: string; startLine?: number; endLine?: number; symbolName?: string }>
+  citations: CitationInput[],
+  allowedChunks: RetrievedChunk[]
 ): Promise<SourceCitation[]> {
-  if (citations.length === 0) return [];
-  const files = await prisma.repositoryFile.findMany({
-    where: {
-      projectId,
-      path: { in: citations.map((c) => c.filePath) },
-    },
-    select: { path: true, lineCount: true, content: true },
-  });
-  const fileMap = new Map(files.map((f) => [f.path, f]));
+  if (citations.length === 0 || allowedChunks.length === 0) return [];
 
-  return citations
-    .filter((c) => fileMap.has(c.filePath))
-    .map((c) => {
-      const f = fileMap.get(c.filePath)!;
-      const start = c.startLine ? Math.max(1, Math.min(c.startLine, f.lineCount)) : undefined;
-      const end = c.endLine
-        ? Math.max(start ?? 1, Math.min(c.endLine, f.lineCount))
-        : start;
-      const lines = f.content.split(/\r?\n/);
-      const excerpt = start
-        ? lines.slice(start - 1, Math.min(start + 2, end ?? start)).join("\n").slice(0, 180)
-        : undefined;
-      return {
-        filePath: c.filePath,
-        startLine: start,
-        endLine: end,
-        symbolName: c.symbolName,
-        excerpt,
-        verified: true,
-      };
+  const allowedPaths = new Set(allowedChunks.map((chunk) => chunk.filePath));
+  const requestedPaths = Array.from(new Set(
+    citations.map((citation) => citation.filePath).filter((filePath) => allowedPaths.has(filePath))
+  ));
+  if (requestedPaths.length === 0) return [];
+
+  const files = await prisma.repositoryFile.findMany({
+    where: { projectId, path: { in: requestedPaths } },
+    select: { path: true, content: true },
+  });
+  const fileMap = new Map(files.map((file) => [file.path, file]));
+  const verified: SourceCitation[] = [];
+  const seen = new Set<string>();
+
+  for (const citation of citations) {
+    const file = fileMap.get(citation.filePath);
+    if (!file) continue;
+
+    const candidateChunks = allowedChunks.filter((chunk) =>
+      chunk.filePath === citation.filePath &&
+      (!citation.symbolName || !chunk.symbolName || citation.symbolName === chunk.symbolName)
+    );
+    if (candidateChunks.length === 0) continue;
+
+    const lines = file.content.split(/\r?\n/);
+    const startLine = citation.startLine;
+    const endLine = citation.endLine ?? startLine;
+
+    if (
+      !Number.isSafeInteger(startLine) ||
+      !Number.isSafeInteger(endLine) ||
+      startLine === undefined ||
+      endLine === undefined ||
+      startLine < 1 ||
+      endLine < startLine ||
+      endLine > lines.length
+    ) {
+      continue;
+    }
+
+    const chunk = findCoveringChunk(citation, candidateChunks, startLine, endLine);
+    if (!chunk) continue;
+
+    const chunkLines = chunk.content.split(/\r?\n/);
+    const offset = startLine - chunk.startLine;
+    const sourceExcerpt = lines.slice(startLine - 1, endLine).join("\n");
+    const indexedExcerpt = chunkLines.slice(offset, offset + (endLine - startLine + 1)).join("\n");
+
+    // Reject stale or misaligned chunks instead of marking their citations verified.
+    if (!sourceExcerpt || sourceExcerpt !== indexedExcerpt) continue;
+
+    const key = `${citation.filePath}:${startLine}-${endLine}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    verified.push({
+      filePath: citation.filePath,
+      startLine,
+      endLine,
+      symbolName: citation.symbolName ?? chunk.symbolName ?? undefined,
+      excerpt: sourceExcerpt.split("\n").slice(0, 3).join("\n").slice(0, 240),
+      verified: true,
     });
+  }
+
+  return verified;
 }
