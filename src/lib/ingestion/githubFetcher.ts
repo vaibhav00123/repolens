@@ -19,6 +19,50 @@ interface GuardedResponse {
   cleanup: () => void;
 }
 
+/**
+ * Best-effort cancellation of a response body we will not consume.
+ * Never throws: the body may already be consumed, locked by a reader,
+ * or cancelled by an abort, and a cancellation failure must not mask
+ * the original error the caller is about to throw.
+ */
+async function cancelResponseBody(response: Response): Promise<void> {
+  try {
+    await response.body?.cancel();
+  } catch {
+    // Body already consumed, locked, or cancelled — nothing to release.
+  }
+}
+
+function timeoutError(): RepoLensError {
+  return new RepoLensError({
+    code: "GITHUB_TIMEOUT",
+    message: "GitHub took too long to respond while downloading the repository.",
+    recoveryAction: "Retry importing the repository, or download it locally and use Upload ZIP.",
+    retryable: true,
+  }, 504);
+}
+
+function networkError(message = "Could not download the repository archive from GitHub."): RepoLensError {
+  return new RepoLensError({
+    code: "NETWORK_ERROR",
+    message,
+    recoveryAction: "Check the connection and retry, or download the repository locally and use Upload ZIP.",
+    retryable: true,
+  }, 502);
+}
+
+function tooLargeError(reportedBytes?: number): RepoLensError {
+  return new RepoLensError({
+    code: "REPOSITORY_TOO_LARGE",
+    message: "Repository archive exceeds the maximum download size for analysis.",
+    reason: reportedBytes !== undefined
+      ? `Archive is at least ${reportedBytes} bytes; the limit is ${LIMITS.maxZipBytes} bytes.`
+      : `The limit is ${LIMITS.maxZipBytes} bytes.`,
+    recoveryAction: "Remove large assets or generated files, or upload a smaller ZIP archive.",
+    retryable: false,
+  }, 413);
+}
+
 function getGitHubHeaders(): Record<string, string> {
   const headers: Record<string, string> = {
     "User-Agent": "RepoLens/1.0",
@@ -213,7 +257,7 @@ async function readArchiveBounded(guarded: GuardedResponse): Promise<Buffer> {
   const { response, signal } = guarded;
   const maxZipBytes = Math.max(0, Math.floor(LIMITS.maxZipBytes));
   const rawLength = response.headers.get("content-length");
-  const contentLength = rawLength && /^\\d+$/.test(rawLength) ? BigInt(rawLength) : null;
+  const contentLength = rawLength && /^\d+$/.test(rawLength) ? BigInt(rawLength) : null;
 
   if (contentLength !== null && contentLength > BigInt(maxZipBytes)) {
     await cancelResponseBody(response);
