@@ -102,7 +102,7 @@ describe("AI provider request reliability", () => {
       endLine: 5,
       symbolName: "authenticate",
       chunkType: "symbol",
-      content: "export function authenticate() {\\n  return true;\\n}",
+      content: "export function authenticate() {\n  return true;\n}",
       score: 10,
     };
 
