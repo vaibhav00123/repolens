@@ -27,6 +27,19 @@ beforeAll(async () => {
     "alpha-app/.env",
     "SUPER_SECRET_ALPHA_TOKEN=topsecretvalue999\n"
   );
+  zip.file(
+    "alpha-app/services/quantumService.ts",
+    "export function normalizeQuantumFlux(input: number) { return input * 42; }\n"
+  );
+  zip.file(
+    "alpha-app/frontend/src/metricClient.ts",
+    [
+      'import { normalizeQuantumFlux as calculateFlux } from "../../services/quantumService";',
+      "export function refreshMetric() {",
+      "  return calculateFlux(2);",
+      "}",
+    ].join("\n")
+  );
   const zipBuf = await zip.generateAsync({ type: "nodebuffer" });
   const extracted = await extractZipSafely(zipBuf);
 
@@ -257,4 +270,100 @@ describe("End-to-End Integration (SQLite Persistence + Analysis + Retrieval + Is
     }
   });
 
+
+  it("runs ZIP ingestion through parsing, dependency linking, flow tracing, and retrieval", async () => {
+    const project = await prisma.project.findUnique({
+      where: { id: isolatedProjectId },
+      include: { files: { select: { path: true } }, flows: true },
+    });
+    expect(project?.analysisStatus).toBe("completed");
+    expect(project?.files.some((file) => file.path === "services/quantumService.ts")).toBe(true);
+    expect(project?.files.some((file) => file.path === "frontend/src/metricClient.ts")).toBe(true);
+
+    const symbols = await prisma.symbol.findMany({
+      where: {
+        projectId: isolatedProjectId,
+        name: { in: ["refreshMetric", "normalizeQuantumFlux"] },
+      },
+    });
+    expect(symbols.map((symbol) => symbol.name).sort()).toEqual([
+      "normalizeQuantumFlux",
+      "refreshMetric",
+    ]);
+
+    const dependency = await prisma.dependency.findFirst({
+      where: {
+        projectId: isolatedProjectId,
+        sourcePath: "frontend/src/metricClient.ts",
+        targetPath: "services/quantumService.ts",
+      },
+    });
+    expect(dependency).toBeTruthy();
+
+    const storedFlows = project?.flows.map((flow) =>
+      JSON.parse(flow.stepsJson) as Array<{ symbolName?: string; filePath: string }>
+    ) ?? [];
+    expect(storedFlows.some((steps) =>
+      steps.some((step) => step.symbolName === "refreshMetric") &&
+      steps.some((step) => step.symbolName === "normalizeQuantumFlux")
+    )).toBe(true);
+
+    const retrieved = await retrieveRelevantChunks(isolatedProjectId, "normalizeQuantumFlux", 5);
+    expect(retrieved.some((chunk) =>
+      chunk.filePath === "services/quantumService.ts" &&
+      chunk.content.includes("normalizeQuantumFlux")
+    )).toBe(true);
+  });
+
+  it("re-analysis replaces the indexed snapshot without duplicating artifacts", async () => {
+    const countsBefore = {
+      files: await prisma.repositoryFile.count({ where: { projectId: isolatedProjectId } }),
+      symbols: await prisma.symbol.count({ where: { projectId: isolatedProjectId } }),
+      dependencies: await prisma.dependency.count({ where: { projectId: isolatedProjectId } }),
+      chunks: await prisma.codeChunk.count({ where: { projectId: isolatedProjectId } }),
+      flows: await prisma.codeFlow.count({ where: { projectId: isolatedProjectId } }),
+    };
+    const project = await prisma.project.findUniqueOrThrow({
+      where: { id: isolatedProjectId },
+      select: { name: true, commitHash: true },
+    });
+    const storedFiles = await prisma.repositoryFile.findMany({
+      where: { projectId: isolatedProjectId },
+      select: { path: true, content: true, size: true },
+    });
+    const run = await prisma.analysisRun.create({
+      data: {
+        projectId: isolatedProjectId,
+        revision: project.commitHash,
+        status: "running",
+        stage: "received",
+        stageIndex: 1,
+        totalStages: 8,
+        progressMessage: "Running idempotent re-analysis regression test.",
+      },
+    });
+
+    await runAnalysisPipeline({
+      projectId: isolatedProjectId,
+      projectName: project.name,
+      runId: run.id,
+      revision: project.commitHash,
+      rawFiles: storedFiles.map((file) => ({
+        path: file.path,
+        content: Buffer.from(file.content, "utf8"),
+        size: file.size,
+      })),
+    });
+
+    const countsAfter = {
+      files: await prisma.repositoryFile.count({ where: { projectId: isolatedProjectId } }),
+      symbols: await prisma.symbol.count({ where: { projectId: isolatedProjectId } }),
+      dependencies: await prisma.dependency.count({ where: { projectId: isolatedProjectId } }),
+      chunks: await prisma.codeChunk.count({ where: { projectId: isolatedProjectId } }),
+      flows: await prisma.codeFlow.count({ where: { projectId: isolatedProjectId } }),
+    };
+    expect(countsAfter).toEqual(countsBefore);
+    expect((await prisma.project.findUnique({ where: { id: isolatedProjectId } }))?.analysisStatus).toBe("completed");
+    expect((await prisma.analysisRun.findUnique({ where: { id: run.id } }))?.status).toBe("completed");
+  });
 });
