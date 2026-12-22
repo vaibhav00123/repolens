@@ -194,9 +194,9 @@ To enable natural-language synthesis in **Ask RepoLens** and **Explain This File
 
 ### Known Limitations
 
-- **Private GitHub repositories:** GitHub OAuth is not yet implemented; download the repository locally and use **Upload ZIP**.
+- **Private GitHub repositories:** GitHub OAuth is used for sign-in and project ownership, not as a repository-content token. Private sources remain ZIP-upload-only unless a separate repository-access permission flow is added.
 - **Static analysis boundary:** Dynamic dispatch, runtime reflection, string-computed imports, and external consumers cannot be resolved statically. Uncertain links are marked `inferred`.
-- **Single-workspace MVP:** No user authentication/multi-tenant RBAC layer is enabled by default; deploy behind authentication if exposing publicly.
+- **Per-user workspaces:** GitHub sign-in is required. New projects are owned by the signed-in user; project pages and project APIs enforce that ownership. Existing unowned development projects can be adopted only through the explicit initial-owner setting.
 - **Ingestion caps (configurable via env):** Default max 25 MB ZIP, 600 indexed source files, 300 KB per file, 40 MB uncompressed total.
 
 ---
