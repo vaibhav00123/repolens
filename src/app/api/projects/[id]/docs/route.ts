@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { errorToResponse } from "@/lib/apiHelpers";
 import { safeJsonParse } from "@/lib/utils";
 import type { DocIssue } from "@/lib/types";
+import { requireProjectAccess } from "@/lib/authz";
 
 export async function GET(
   _req: Request,
