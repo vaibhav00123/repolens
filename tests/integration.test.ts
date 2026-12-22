@@ -112,13 +112,58 @@ describe("End-to-End Integration (SQLite Persistence + Analysis + Retrieval + Is
     expect(impact!.checklist.length).toBeGreaterThanOrEqual(3);
   });
 
-  it("verifies citations against real files and refuses fabricated evidence", async () => {
+  it("verifies citations only when a retrieved chunk exactly matches the indexed file", async () => {
+    const chunks = await retrieveRelevantChunks(demoProjectId, "AuthService", 8);
+    const authChunk = chunks.find((chunk) =>
+      chunk.filePath === "backend/src/services/AuthService.ts"
+    );
+    expect(authChunk).toBeTruthy();
+    if (!authChunk) throw new Error("Expected AuthService evidence chunk was not retrieved.");
+
+    const allFiles = await prisma.repositoryFile.findMany({
+      where: { projectId: demoProjectId },
+      select: { path: true },
+    });
+    const existingButNotRetrieved = allFiles.find((file) =>
+      !chunks.some((chunk) => chunk.filePath === file.path)
+    );
+    expect(existingButNotRetrieved).toBeTruthy();
+
+    const validCitation = {
+      filePath: authChunk.filePath,
+      startLine: authChunk.startLine,
+      endLine: authChunk.startLine,
+      symbolName: authChunk.symbolName ?? undefined,
+    };
     const verified = await verifyCitations(demoProjectId, [
-      { filePath: "backend/src/services/AuthService.ts", startLine: 15, endLine: 25 },
-      { filePath: "does/not/exist.ts", startLine: 1 },
-    ]);
-    expect(verified.length).toBe(1);
-    expect(verified[0].filePath).toBe("backend/src/services/AuthService.ts");
+      validCitation,
+      { filePath: "does/not/exist.ts", startLine: 1, endLine: 1 },
+      ...(existingButNotRetrieved
+        ? [{ filePath: existingButNotRetrieved.path, startLine: 1, endLine: 1 }]
+        : []),
+    ], chunks);
+
+    expect(verified).toHaveLength(1);
+    expect(verified[0].filePath).toBe(authChunk.filePath);
+    expect(verified[0].startLine).toBe(authChunk.startLine);
+    expect(verified[0].verified).toBe(true);
+    expect(verified[0].excerpt).toBeTruthy();
+
+    const maximumRetrievedLine = Math.max(
+      ...chunks
+        .filter((chunk) => chunk.filePath === authChunk.filePath)
+        .map((chunk) => chunk.endLine)
+    );
+    const outOfEvidence = await verifyCitations(demoProjectId, [{
+      filePath: authChunk.filePath,
+      startLine: maximumRetrievedLine + 1,
+      endLine: maximumRetrievedLine + 1,
+    }], chunks);
+    expect(outOfEvidence).toEqual([]);
+
+    const staleChunk = { ...authChunk, content: "not the indexed source text" };
+    const staleEvidence = await verifyCitations(demoProjectId, [validCitation], [staleChunk]);
+    expect(staleEvidence).toEqual([]);
 
     const noEvidenceAnswer = await generateRepoAnswer({
       projectName: "TaskPulse (Demo)",
