@@ -197,82 +197,190 @@ export function parseCitationsFromText(
   return results;
 }
 
+export class AIProviderError extends Error {
+  readonly provider: string;
+  readonly statusCode: number | null;
+  readonly retryable: boolean;
+
+  constructor(provider: string, statusCode: number | null, retryable: boolean) {
+    super(
+      provider + " provider request failed" +
+      (statusCode === null ? "" : " (HTTP " + statusCode + ")")
+    );
+    this.name = "AIProviderError";
+    this.provider = provider;
+    this.statusCode = statusCode;
+    this.retryable = retryable;
+  }
+}
+
+function retryDelayMs(response: Response | null, attempt: number): number {
+  const retryAfter = response?.headers.get("retry-after");
+  if (retryAfter) {
+    const seconds = Number(retryAfter);
+    if (Number.isFinite(seconds) && seconds >= 0) {
+      return Math.min(3000, Math.max(100, seconds * 1000));
+    }
+    const retryDate = Date.parse(retryAfter);
+    if (Number.isFinite(retryDate)) {
+      return Math.min(3000, Math.max(100, retryDate - Date.now()));
+    }
+  }
+  return 200 * (attempt + 1);
+}
+
+function waitForRetry(delayMs: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, delayMs));
+}
+
+/**
+ * Makes bounded provider requests. Only transient HTTP/network/timeout/JSON
+ * failures are retried; authentication and other client errors fail immediately.
+ */
+export async function fetchAIProviderJson(
+  url: string,
+  init: RequestInit,
+  provider: string
+): Promise<Record<string, unknown>> {
+  const maxAttempts = 3;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 35000);
+    let response: Response | null = null;
+    let failure: AIProviderError | null = null;
+    let parsed: unknown = null;
+
+    try {
+      response = await fetch(url, { ...init, signal: controller.signal });
+      if (!response.ok) {
+        const retryable =
+          response.status === 408 ||
+          response.status === 429 ||
+          response.status >= 500;
+        failure = new AIProviderError(provider, response.status, retryable);
+        try {
+          await response.body?.cancel();
+        } catch {
+          // A failed body cancellation does not change the retry decision.
+        }
+      } else {
+        try {
+          parsed = await response.json();
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            failure = new AIProviderError(provider, null, true);
+          }
+        } catch {
+          failure = new AIProviderError(provider, null, true);
+        }
+      }
+    } catch {
+      failure = new AIProviderError(provider, null, true);
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (!failure && parsed && typeof parsed === "object") {
+      return parsed as Record<string, unknown>;
+    }
+
+    if (!failure) {
+      failure = new AIProviderError(provider, null, true);
+    }
+    if (!failure.retryable || attempt === maxAttempts - 1) {
+      throw failure;
+    }
+
+    await waitForRetry(retryDelayMs(response, attempt));
+  }
+
+  throw new AIProviderError(provider, null, true);
+}
+
 async function callConfiguredProvider(
   status: AIProviderStatus,
   systemPrompt: string,
   messages: AIChatMessage[]
 ): Promise<string> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 35000);
+  if (status.provider === "openai" || status.provider === "compatible") {
+    const baseUrl =
+      status.provider === "compatible"
+        ? process.env.AI_BASE_URL!.trim().replace(/\/+$/, "")
+        : (process.env.OPENAI_BASE_URL?.trim() || "https://api.openai.com/v1").replace(/\/+$/, "");
+    const apiKey =
+      status.provider === "compatible"
+        ? process.env.AI_API_KEY!.trim()
+        : process.env.OPENAI_API_KEY!.trim();
 
-  try {
-    if (status.provider === "openai" || status.provider === "compatible") {
-      const baseUrl =
-        status.provider === "compatible"
-          ? process.env.AI_BASE_URL!.trim().replace(/\/+$/, "")
-          : (process.env.OPENAI_BASE_URL?.trim() || "https://api.openai.com/v1").replace(/\/+$/, "");
-      const apiKey =
-        status.provider === "compatible"
-          ? process.env.AI_API_KEY!.trim()
-          : process.env.OPENAI_API_KEY!.trim();
-
-      const res = await fetch(`${baseUrl}/chat/completions`, {
+    const data = await fetchAIProviderJson(
+      baseUrl + "/chat/completions",
+      {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
+          Authorization: "Bearer " + apiKey,
         },
         body: JSON.stringify({
           model: status.model,
           temperature: 0.2,
           messages: [{ role: "system", content: systemPrompt }, ...messages],
         }),
-        signal: controller.signal,
-      });
-
-      if (!res.ok) {
-        throw new Error(`AI provider returned HTTP ${res.status}`);
-      }
-      const data = (await res.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-      };
-      return data.choices?.[0]?.message?.content?.trim() ?? "";
+      },
+      status.provider
+    );
+    const choices = data.choices as Array<{ message?: { content?: unknown } }> | undefined;
+    const content = choices?.[0]?.message?.content;
+    if (typeof content !== "string" || !content.trim()) {
+      throw new AIProviderError(status.provider, null, true);
     }
+    return content.trim();
+  }
 
-    if (status.provider === "anthropic") {
-      const apiKey = process.env.ANTHROPIC_API_KEY!.trim();
-      const res = await fetch("https://api.anthropic.com/v1/messages", {
+  if (status.provider === "anthropic") {
+    const data = await fetchAIProviderJson(
+      "https://api.anthropic.com/v1/messages",
+      {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "x-api-key": apiKey,
+          "x-api-key": process.env.ANTHROPIC_API_KEY!.trim(),
           "anthropic-version": "2023-06-01",
         },
         body: JSON.stringify({
           model: status.model,
           max_tokens: 1200,
           system: systemPrompt,
-          messages: messages.map((m) => ({ role: m.role, content: m.content })),
+          messages: messages.map((message) => ({
+            role: message.role,
+            content: message.content,
+          })),
         }),
-        signal: controller.signal,
-      });
-      if (!res.ok) {
-        throw new Error(`Anthropic API returned HTTP ${res.status}`);
-      }
-      const data = (await res.json()) as {
-        content?: Array<{ type: string; text?: string }>;
-      };
-      return data.content?.map((c) => c.text ?? "").join("\n").trim() ?? "";
-    }
+      },
+      "anthropic"
+    );
+    const content = data.content as Array<{ type?: string; text?: unknown }> | undefined;
+    const text = content
+      ?.filter((item) => item.type === "text" && typeof item.text === "string")
+      .map((item) => item.text as string)
+      .join("\n")
+      .trim();
+    if (!text) throw new AIProviderError("anthropic", null, true);
+    return text;
+  }
 
-    if (status.provider === "gemini") {
-      const apiKey = process.env.GEMINI_API_KEY!.trim();
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(status.model!)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const contents = messages.map((m) => ({
-        role: m.role === "assistant" ? "model" : "user",
-        parts: [{ text: m.content }],
-      }));
-      const res = await fetch(url, {
+  if (status.provider === "gemini") {
+    const apiKey = process.env.GEMINI_API_KEY!.trim();
+    const url =
+      "https://generativelanguage.googleapis.com/v1beta/models/" +
+      encodeURIComponent(status.model!) +
+      ":generateContent?key=" + encodeURIComponent(apiKey);
+    const contents = messages.map((message) => ({
+      role: message.role === "assistant" ? "model" : "user",
+      parts: [{ text: message.content }],
+    }));
+    const data = await fetchAIProviderJson(
+      url,
+      {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -280,26 +388,21 @@ async function callConfiguredProvider(
           contents,
           generationConfig: { temperature: 0.2, maxOutputTokens: 1200 },
         }),
-        signal: controller.signal,
-      });
-      if (!res.ok) {
-        throw new Error(`Gemini API returned HTTP ${res.status}`);
-      }
-      const data = (await res.json()) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      };
-      return (
-        data.candidates?.[0]?.content?.parts
-          ?.map((p) => p.text ?? "")
-          .join("\n")
-          .trim() ?? ""
-      );
-    }
-
-    throw new Error("No supported AI provider configured.");
-  } finally {
-    clearTimeout(timer);
+      },
+      "gemini"
+    );
+    const candidates = data.candidates as Array<{
+      content?: { parts?: Array<{ text?: unknown }> };
+    }> | undefined;
+    const text = candidates?.[0]?.content?.parts
+      ?.map((part) => typeof part.text === "string" ? part.text : "")
+      .join("\n")
+      .trim();
+    if (!text) throw new AIProviderError("gemini", null, true);
+    return text;
   }
+
+  throw new AIProviderError("unknown", null, false);
 }
 
 /**
