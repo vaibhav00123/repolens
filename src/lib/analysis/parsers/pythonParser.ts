@@ -88,11 +88,19 @@ export function parsePythonFile(filePath: string, content: string): ParseResult 
     // Imports
     const importMatch = trimmed.match(/^import\s+([A-Za-z0-9_.,\s]+)$/);
     if (importMatch) {
-      const mods = importMatch[1].split(",").map((s) => s.trim().split(/\s+as\s+/)[0]);
-      for (const mod of mods) {
-        if (!mod) continue;
-        imports.push({ specifier: mod, names: [], line: lineNum });
-        const root = mod.split(".")[0].toLowerCase();
+      const modules = importMatch[1].split(",");
+      for (const item of modules) {
+        const parts = item.trim().split(/\s+as\s+/);
+        const moduleName = parts[0];
+        if (!moduleName) continue;
+        const localName = parts[1] ?? moduleName.split(".")[0];
+        imports.push({
+          specifier: moduleName,
+          names: [],
+          localNames: [localName],
+          line: lineNum,
+        });
+        const root = moduleName.split(".")[0].toLowerCase();
         if (PYTHON_SERVICE_MAP[root]) externalServices.add(PYTHON_SERVICE_MAP[root]);
       }
       pendingDecorators.length = 0;
@@ -102,12 +110,20 @@ export function parsePythonFile(filePath: string, content: string): ParseResult 
     const fromMatch = trimmed.match(/^from\s+(\.*[A-Za-z0-9_.]*)\s+import\s+(.+)$/);
     if (fromMatch) {
       const specifier = fromMatch[1];
-      const names = fromMatch[2]
-        .replace(/[()]/g, "")
+      const imported = fromMatch[2]
+        .replace(/^[()\s]+|[()\s]+$/g, "")
         .split(",")
-        .map((s) => s.trim().split(/\s+as\s+/)[0])
-        .filter(Boolean);
-      imports.push({ specifier, names, line: lineNum });
+        .map((item) => {
+          const parts = item.trim().split(/\s+as\s+/);
+          return { importedName: parts[0], localName: parts[1] ?? parts[0] };
+        })
+        .filter((item) => Boolean(item.importedName));
+      imports.push({
+        specifier,
+        names: imported.map((item) => item.importedName),
+        localNames: imported.map((item) => item.localName),
+        line: lineNum,
+      });
       const root = specifier.replace(/^\.+/, "").split(".")[0].toLowerCase();
       if (PYTHON_SERVICE_MAP[root]) externalServices.add(PYTHON_SERVICE_MAP[root]);
       pendingDecorators.length = 0;
@@ -167,17 +183,28 @@ export function parsePythonFile(filePath: string, content: string): ParseResult 
       // Parse FastAPI/Flask route decorators
       for (const dec of pendingDecorators) {
         const routeMatch = dec.raw.match(
-          /^@[A-Za-z0-9_.]+\.(get|post|put|patch|delete|route)\(\s*["']([^"']+)["']/i
+          /^@[A-Za-z0-9_.]+\.(get|post|put|patch|delete|options|head|route|api_route)\(\s*["']([^"']+)["']/i
         );
         if (routeMatch) {
-          const method = routeMatch[1].toUpperCase() === "ROUTE" ? "GET" : routeMatch[1].toUpperCase();
-          apiEndpoints.push({
-            method,
-            path: routeMatch[2],
-            handler: name,
-            line: dec.line,
-            kind: "server_route",
-          });
+          const decoratorName = routeMatch[1].toLowerCase();
+          const explicitMethods = dec.raw.match(/methods\s*=\s*[\[(]([^\])}]*)[\])]/i);
+          const declaredMethods = explicitMethods
+            ? Array.from(explicitMethods[1].matchAll(/["'](GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD)["']/gi))
+                .map((match) => match[1].toUpperCase())
+            : [];
+          const methods = ["route", "api_route"].includes(decoratorName)
+            ? (declaredMethods.length > 0 ? Array.from(new Set(declaredMethods)) : ["GET"])
+            : [decoratorName.toUpperCase()];
+
+          for (const method of methods) {
+            apiEndpoints.push({
+              method,
+              path: routeMatch[2],
+              handler: name,
+              line: dec.line,
+              kind: "server_route",
+            });
+          }
         }
       }
       pendingDecorators.length = 0;

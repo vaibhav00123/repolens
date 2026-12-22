@@ -177,6 +177,18 @@ export function parseTypeScriptFile(filePath: string, content: string): ParseRes
     };
   }
 
+  const parseDiagnostics = (sf as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics ?? [];
+  const parseNotes = parseDiagnostics.length > 0
+    ? parseDiagnostics.slice(0, 5).map((diagnostic) => {
+        const message = ts.flattenDiagnosticMessageText(diagnostic.messageText, " ");
+        if (diagnostic.file && diagnostic.start !== undefined) {
+          const location = diagnostic.file.getLineAndCharacterOfPosition(diagnostic.start);
+          return `line ${location.line + 1}: ${message}`;
+        }
+        return message;
+      }).join("; ")
+    : undefined;
+
   // First pass: collect top-level string constants like `const API_BASE = "/api"`
   for (const stmt of sf.statements) {
     if (ts.isVariableStatement(stmt)) {
@@ -201,20 +213,31 @@ export function parseTypeScriptFile(filePath: string, content: string): ParseRes
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
       const specifier = node.moduleSpecifier.text;
       const names: string[] = [];
+      const localNames: string[] = [];
       const clause = node.importClause;
       if (clause) {
-        if (clause.name) names.push(clause.name.text);
+        if (clause.name) {
+          names.push(clause.name.text);
+          localNames.push(clause.name.text);
+        }
         if (clause.namedBindings) {
           if (ts.isNamespaceImport(clause.namedBindings)) {
-            names.push(`* as ${clause.namedBindings.name.text}`);
+            names.push("* as " + clause.namedBindings.name.text);
+            localNames.push(clause.namedBindings.name.text);
           } else if (ts.isNamedImports(clause.namedBindings)) {
-            for (const el of clause.namedBindings.elements) {
-              names.push(el.propertyName ? el.propertyName.text : el.name.text);
+            for (const element of clause.namedBindings.elements) {
+              names.push(element.propertyName ? element.propertyName.text : element.name.text);
+              localNames.push(element.name.text);
             }
           }
         }
       }
-      imports.push({ specifier, names, line: getLine(sf, node.getStart()) });
+      imports.push({
+        specifier,
+        names,
+        localNames,
+        line: getLine(sf, node.getStart()),
+      });
       const extSvc = detectExternalServiceFromPkg(specifier);
       if (extSvc) externalServices.add(extSvc);
     }
@@ -577,6 +600,7 @@ export function parseTypeScriptFile(filePath: string, content: string): ParseRes
     envVars: Array.from(envVars),
     dbModels: Array.from(dbModels),
     externalServices: Array.from(externalServices),
-    analysisStatus: "parsed",
+    analysisStatus: parseDiagnostics.length > 0 ? "basic" : "parsed",
+    parseNotes,
   };
 }

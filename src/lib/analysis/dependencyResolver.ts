@@ -25,44 +25,76 @@ export interface ResolvedDependency {
 
 const TS_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
 
+interface TsPathAlias {
+  pattern: string;
+  target: string;
+  baseDir: string;
+}
+
+function resolveTsCandidate(basePath: string, allPaths: Set<string>): string | null {
+  const base = path.posix.normalize(basePath);
+  if (allPaths.has(base)) return base;
+
+  const knownExtension = TS_EXTENSIONS.find((extension) => base.endsWith(extension));
+  if (knownExtension) {
+    if (/\.(js|jsx|mjs|cjs)$/.test(base)) {
+      const noExtension = base.replace(/\.(js|jsx|mjs|cjs)$/, "");
+      for (const extension of [".ts", ".tsx", ".mts", ".cts"]) {
+        const candidate = noExtension + extension;
+        if (allPaths.has(candidate)) return candidate;
+      }
+    }
+    return null;
+  }
+
+  for (const extension of TS_EXTENSIONS) {
+    if (allPaths.has(base + extension)) return base + extension;
+  }
+  for (const extension of TS_EXTENSIONS) {
+    const candidate = base + "/index" + extension;
+    if (allPaths.has(candidate)) return candidate;
+  }
+  return null;
+}
+
+function applyPathAlias(specifier: string, alias: TsPathAlias): string | null {
+  const wildcardIndex = alias.pattern.indexOf("*");
+  if (wildcardIndex === -1) {
+    return specifier === alias.pattern ? alias.target : null;
+  }
+
+  const before = alias.pattern.slice(0, wildcardIndex);
+  const after = alias.pattern.slice(wildcardIndex + 1);
+  if (!specifier.startsWith(before) || !specifier.endsWith(after)) return null;
+  if (specifier.length < before.length + after.length) return null;
+
+  const matched = specifier.slice(before.length, specifier.length - after.length);
+  return alias.target.replace("*", matched);
+}
+
 function tryResolveTsImport(
   sourcePath: string,
   specifier: string,
   allPaths: Set<string>,
-  aliasPrefixes: Array<{ prefix: string; target: string }>
+  aliases: TsPathAlias[],
+  baseUrl: string | null
 ): string | null {
   const candidates: string[] = [];
 
   if (specifier.startsWith(".")) {
-    const baseDir = path.posix.dirname(sourcePath);
-    const joined = path.posix.normalize(path.posix.join(baseDir, specifier));
-    candidates.push(joined);
+    candidates.push(path.posix.join(path.posix.dirname(sourcePath), specifier));
   } else {
-    for (const alias of aliasPrefixes) {
-      if (specifier.startsWith(alias.prefix)) {
-        const rest = specifier.slice(alias.prefix.length);
-        candidates.push(path.posix.normalize(path.posix.join(alias.target, rest)));
-      }
+    for (const alias of aliases) {
+      const mapped = applyPathAlias(specifier, alias);
+      if (mapped !== null) candidates.push(path.posix.join(alias.baseDir, mapped));
     }
+    if (baseUrl) candidates.push(path.posix.join(baseUrl, specifier));
   }
 
-  for (const base of candidates) {
-    if (allPaths.has(base)) return base;
-    for (const ext of TS_EXTENSIONS) {
-      if (allPaths.has(`${base}${ext}`)) return `${base}${ext}`;
-    }
-    // ESM `.js` import mapping to `.ts`
-    if (/\.(js|jsx|mjs)$/.test(base)) {
-      const noExt = base.replace(/\.(js|jsx|mjs)$/, "");
-      for (const ext of [".ts", ".tsx", ".mts"]) {
-        if (allPaths.has(`${noExt}${ext}`)) return `${noExt}${ext}`;
-      }
-    }
-    for (const ext of TS_EXTENSIONS) {
-      if (allPaths.has(`${base}/index${ext}`)) return `${base}/index${ext}`;
-    }
+  for (const candidate of candidates) {
+    const resolved = resolveTsCandidate(candidate, allPaths);
+    if (resolved) return resolved;
   }
-
   return null;
 }
 
@@ -73,44 +105,144 @@ function tryResolvePythonImport(
 ): string | null {
   if (!specifier) return null;
   const baseDir = path.posix.dirname(sourcePath);
+  const candidates: string[] = [];
 
   if (specifier.startsWith(".")) {
     const dotsMatch = specifier.match(/^(\.+)(.*)$/);
     if (!dotsMatch) return null;
-    const upLevels = dotsMatch[1].length - 1;
-    let dir = baseDir;
-    for (let i = 0; i < upLevels; i++) dir = path.posix.dirname(dir);
-    const rel = dotsMatch[2].replace(/\./g, "/");
-    const target = rel ? path.posix.normalize(path.posix.join(dir, rel)) : dir;
-    if (allPaths.has(`${target}.py`)) return `${target}.py`;
-    if (allPaths.has(`${target}/__init__.py`)) return `${target}/__init__.py`;
-    return null;
+
+    let packageDir = baseDir;
+    for (let index = 1; index < dotsMatch[1].length; index++) {
+      packageDir = path.posix.dirname(packageDir);
+    }
+    const modulePath = dotsMatch[2].replace(/\./g, "/");
+    const target = modulePath
+      ? path.posix.normalize(path.posix.join(packageDir, modulePath))
+      : packageDir;
+    candidates.push(target + ".py", target + "/__init__.py");
+  } else {
+    const modulePath = specifier.replace(/\./g, "/");
+    candidates.push(
+      modulePath + ".py",
+      modulePath + "/__init__.py",
+      "src/" + modulePath + ".py",
+      "src/" + modulePath + "/__init__.py",
+      "app/" + modulePath + ".py",
+      "app/" + modulePath + "/__init__.py",
+      "backend/" + modulePath + ".py",
+      "backend/" + modulePath + "/__init__.py"
+    );
   }
 
-  const modPath = specifier.replace(/\./g, "/");
-  for (const p of allPaths) {
-    if (!p.endsWith(".py")) continue;
-    if (
-      p === `${modPath}.py` ||
-      p === `src/${modPath}.py` ||
-      p === `app/${modPath}.py` ||
-      p === `backend/${modPath}.py` ||
-      p.endsWith(`/${modPath}.py`) ||
-      p.endsWith(`/${modPath}/__init__.py`)
-    ) {
-      return p;
-    }
+  for (const candidate of candidates) {
+    if (allPaths.has(candidate)) return candidate;
   }
-  return null;
+
+  // Do not select an arbitrary suffix match when multiple packages share a module name.
+  const modulePath = specifier.replace(/^\.+/, "").replace(/\./g, "/");
+  const suffixMatches = Array.from(allPaths).filter((filePath) =>
+    filePath.endsWith("/" + modulePath + ".py") ||
+    filePath.endsWith("/" + modulePath + "/__init__.py")
+  );
+  return suffixMatches.length === 1 ? suffixMatches[0] : null;
 }
 
-function tryResolveJavaImport(specifier: string, allPaths: Set<string>): string | null {
-  if (specifier.endsWith(".*")) return null;
-  const rel = `${specifier.replace(/\./g, "/")}.java`;
-  for (const p of allPaths) {
-    if (p === rel || p.endsWith(`/${rel}`)) return p;
+function findJavaImportTargets(specifier: string, allPaths: Set<string>): string[] {
+  if (specifier.endsWith(".*")) {
+    const packagePath = specifier.slice(0, -2).replace(/\./g, "/").replace(/^\/+|\/+$/g, "");
+    return Array.from(allPaths)
+      .filter((filePath) => {
+        if (!filePath.endsWith(".java")) return false;
+        const directory = path.posix.dirname(filePath);
+        return directory === packagePath || directory.endsWith("/" + packagePath);
+      })
+      .sort();
   }
-  return null;
+
+  const relativePath = specifier.replace(/\./g, "/") + ".java";
+  if (allPaths.has(relativePath)) return [relativePath];
+
+  const suffixMatches = Array.from(allPaths).filter((filePath) =>
+    filePath.endsWith("/" + relativePath)
+  );
+  return suffixMatches.length === 1 ? suffixMatches : [];
+}
+
+function stripJsonComments(source: string): string {
+  let output = "";
+  let inString = false;
+  let escaped = false;
+
+  for (let index = 0; index < source.length; index++) {
+    const current = source[index];
+    const next = source[index + 1];
+
+    if (inString) {
+      output += current;
+      if (escaped) escaped = false;
+      else if (current === "\\") escaped = true;
+      else if (current === '"') inString = false;
+      continue;
+    }
+
+    if (current === '"') {
+      inString = true;
+      output += current;
+      continue;
+    }
+    if (current === "/" && next === "/") {
+      index += 2;
+      while (index < source.length && source[index] !== "\n") index++;
+      if (index < source.length) output += "\n";
+      continue;
+    }
+    if (current === "/" && next === "*") {
+      index += 2;
+      while (index < source.length && !(source[index] === "*" && source[index + 1] === "/")) {
+        if (source[index] === "\n") output += "\n";
+        index++;
+      }
+      index++;
+      continue;
+    }
+    output += current;
+  }
+
+  return output;
+}
+
+function removeJsonTrailingCommas(source: string): string {
+  let output = "";
+  let inString = false;
+  let escaped = false;
+
+  for (let index = 0; index < source.length; index++) {
+    const current = source[index];
+    if (inString) {
+      output += current;
+      if (escaped) escaped = false;
+      else if (current === "\\") escaped = true;
+      else if (current === '"') inString = false;
+      continue;
+    }
+    if (current === '"') {
+      inString = true;
+      output += current;
+      continue;
+    }
+    if (current === ",") {
+      let lookahead = index + 1;
+      while (lookahead < source.length && /\s/.test(source[lookahead])) lookahead++;
+      if (source[lookahead] === "}" || source[lookahead] === "]") continue;
+    }
+    output += current;
+  }
+
+  return output;
+}
+
+function parseJsonc(source: string): unknown {
+  return JSON.parse(removeJsonTrailingCommas(stripJsonComments(source)));
 }
 
 function normalizeRoutePattern(p: string): string {
@@ -164,31 +296,47 @@ export function resolveAllDependencies(
     dependencies.push(dep);
   }
 
-  // Extract simple path aliases from tsconfig.json
-  const aliasPrefixes: Array<{ prefix: string; target: string }> = [
-    { prefix: "@/", target: "src/" },
-    { prefix: "~/", target: "src/" },
-  ];
-  for (const tc of tsconfigContents) {
-    const dir = path.posix.dirname(tc.path);
+  // Extract TypeScript path aliases, respecting tsconfig baseUrl and all
+  // configured targets. JSONC comments/trailing commas are handled safely.
+  const aliases: TsPathAlias[] = [];
+  let baseUrl: string | null = null;
+
+  for (const tsconfig of tsconfigContents) {
+    const configDir = path.posix.dirname(tsconfig.path);
     try {
-      const cleaned = tc.content.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
-      const parsed = JSON.parse(cleaned) as {
-        compilerOptions?: { paths?: Record<string, string[]> };
+      const parsed = parseJsonc(tsconfig.content) as {
+        compilerOptions?: {
+          baseUrl?: string;
+          paths?: Record<string, string[]>;
+        };
       };
-      const paths = parsed.compilerOptions?.paths;
-      if (!paths) continue;
-      for (const [k, targets] of Object.entries(paths)) {
-        if (!targets?.[0]) continue;
-        const prefix = k.replace(/\*$/, "");
-        const targetRel = targets[0].replace(/\*$/, "");
-        const fullTarget = dir === "." ? targetRel : path.posix.join(dir, targetRel);
-        aliasPrefixes.push({ prefix, target: fullTarget });
+      const configuredBaseUrl = parsed.compilerOptions?.baseUrl;
+      const resolutionBase = configuredBaseUrl
+        ? path.posix.normalize(path.posix.join(configDir, configuredBaseUrl))
+        : configDir === "." ? "." : configDir;
+
+      if (configuredBaseUrl) baseUrl = resolutionBase;
+
+      for (const [pattern, targets] of Object.entries(parsed.compilerOptions?.paths ?? {})) {
+        for (const target of targets ?? []) {
+          if (typeof target !== "string") continue;
+          aliases.push({
+            pattern,
+            target,
+            baseDir: resolutionBase,
+          });
+        }
       }
     } catch {
-      // Ignore malformed tsconfig JSONC
+      // Ignore malformed tsconfig JSONC without blocking repository analysis.
     }
   }
+
+  // Retain the starter-project conventions as fallbacks, after explicit tsconfig mappings.
+  aliases.push(
+    { pattern: "@/*", target: "src/*", baseDir: "." },
+    { pattern: "~/*", target: "src/*", baseDir: "." }
+  );
 
   // 1. Resolve file-to-file imports and record router mounts
   const routerMountPrefixes = new Map<string, string[]>(); // targetPath -> ["/api/auth", ...]
@@ -197,30 +345,33 @@ export function resolveAllDependencies(
     const importedSymbolToTarget = new Map<string, string>();
 
     for (const imp of file.imports) {
-      let resolved: string | null = null;
+      let resolvedTargets: string[] = [];
       if (file.language === "TypeScript" || file.language === "JavaScript") {
-        resolved = tryResolveTsImport(file.path, imp.specifier, allPaths, aliasPrefixes);
+        const resolved = tryResolveTsImport(file.path, imp.specifier, allPaths, aliases, baseUrl);
+        if (resolved) resolvedTargets = [resolved];
       } else if (file.language === "Python") {
-        resolved = tryResolvePythonImport(file.path, imp.specifier, allPaths);
+        const resolved = tryResolvePythonImport(file.path, imp.specifier, allPaths);
+        if (resolved) resolvedTargets = [resolved];
       } else if (file.language === "Java") {
-        resolved = tryResolveJavaImport(imp.specifier, allPaths);
+        resolvedTargets = findJavaImportTargets(imp.specifier, allPaths);
       }
 
-      imp.resolvedPath = resolved;
-      if (resolved && resolved !== file.path) {
+      imp.resolvedPath = resolvedTargets[0] ?? null;
+      for (const resolved of resolvedTargets) {
+        if (resolved === file.path) continue;
         const kind: DependencyKind = file.category === "test" ? "test_for" : "import";
         pushDep({
           sourcePath: file.path,
           targetPath: resolved,
           targetExternal: null,
           kind,
-          evidence: `${imp.isDynamic ? "dynamic import" : "import"} "${imp.specifier}"`,
+          evidence: (imp.isDynamic ? "dynamic import" : "import") + ' "' + imp.specifier + '"',
           line: imp.line,
           confidence: imp.isDynamic ? "inferred" : "verified",
           symbolNames: imp.names,
         });
 
-        for (const name of imp.names) {
+        for (const name of (imp.localNames ?? imp.names)) {
           const cleanName = name.replace(/^\*\s+as\s+/, "");
           importedSymbolToTarget.set(cleanName, resolved);
         }

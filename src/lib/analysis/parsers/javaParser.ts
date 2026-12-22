@@ -1,6 +1,95 @@
 import type { ApiEndpointRef, ImportRef, ParsedSymbol } from "../../types";
 import type { ParseResult } from "./tsParser";
 
+
+interface JavaClassContext {
+  name: string;
+  endLine: number;
+  basePath: string;
+}
+
+function findDeclarationEndLine(lines: string[], startLineIndex: number): number {
+  let state: "code" | "lineComment" | "blockComment" | "string" | "char" | "textBlock" = "code";
+  let escaped = false;
+  let depth = 0;
+  let foundBody = false;
+
+  for (let lineIndex = startLineIndex; lineIndex < lines.length; lineIndex++) {
+    const line = lines[lineIndex];
+    for (let i = 0; i < line.length; i++) {
+      const current = line[i];
+      const next = line[i + 1];
+      const third = line[i + 2];
+
+      if (state === "lineComment") break;
+      if (state === "blockComment") {
+        if (current === "*" && next === "/") {
+          state = "code";
+          i++;
+        }
+        continue;
+      }
+      if (state === "string" || state === "char") {
+        if (escaped) {
+          escaped = false;
+          continue;
+        }
+        if (current === "\\") {
+          escaped = true;
+          continue;
+        }
+        if ((state === "string" && current === '"') || (state === "char" && current === "'")) {
+          state = "code";
+        }
+        continue;
+      }
+      if (state === "textBlock") {
+        if (current === '"' && next === '"' && third === '"') {
+          state = "code";
+          i += 2;
+        }
+        continue;
+      }
+
+      if (current === "/" && next === "/") {
+        state = "lineComment";
+        break;
+      }
+      if (current === "/" && next === "*") {
+        state = "blockComment";
+        i++;
+        continue;
+      }
+      if (current === '"' && next === '"' && third === '"') {
+        state = "textBlock";
+        i += 2;
+        continue;
+      }
+      if (current === '"') {
+        state = "string";
+        continue;
+      }
+      if (current === "'") {
+        state = "char";
+        continue;
+      }
+      if (current === "{") {
+        foundBody = true;
+        depth++;
+      } else if (current === "}" && foundBody) {
+        depth--;
+        if (depth === 0) return lineIndex + 1;
+      } else if (current === ";" && !foundBody) {
+        return lineIndex + 1;
+      }
+    }
+
+    if (state === "lineComment") state = "code";
+  }
+
+  return lines.length;
+}
+
 /**
  * Structural parser for Java source files (classes, interfaces, records, methods, Spring routes).
  */
@@ -14,20 +103,32 @@ export function parseJavaFile(_filePath: string, content: string): ParseResult {
   const dbModels = new Set<string>();
   const externalServices = new Set<string>();
 
-  let classBasePath = "";
-  let currentClass: string | null = null;
+  const classStack: JavaClassContext[] = [];
   let pendingAnnotations: Array<{ raw: string; line: number }> = [];
 
   for (let i = 0; i < lines.length; i++) {
     const trimmed = lines[i].trim();
     const lineNum = i + 1;
+    while (classStack.length > 0 && classStack[classStack.length - 1].endLine < lineNum) {
+      classStack.pop();
+    }
+    const currentClass = classStack[classStack.length - 1]?.name ?? null;
+    const classBasePath = classStack[classStack.length - 1]?.basePath ?? "";
     if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("*")) continue;
 
     // Imports
-    const importMatch = trimmed.match(/^import\s+(?:static\s+)?([A-Za-z0-9_.*]+)\s*;/);
+    const importMatch = trimmed.match(/^import\s+(static\s+)?([A-Za-z0-9_.*]+)\s*;/);
     if (importMatch) {
-      const spec = importMatch[1];
-      const simpleName = spec.split(".").pop() ?? spec;
+      const isStaticImport = Boolean(importMatch[1]);
+      const importedPath = importMatch[2];
+      const spec = isStaticImport
+        ? importedPath.endsWith(".*")
+          ? importedPath.slice(0, -2)
+          : importedPath.split(".").slice(0, -1).join(".")
+        : importedPath;
+      const simpleName = isStaticImport
+        ? importedPath.split(".").pop() ?? importedPath
+        : spec.split(".").pop() ?? spec;
       imports.push({ specifier: spec, names: simpleName === "*" ? [] : [simpleName], line: lineNum });
       if (spec.startsWith("org.springframework")) externalServices.add("Spring Framework");
       if (spec.startsWith("javax.persistence") || spec.startsWith("jakarta.persistence")) {
@@ -58,10 +159,8 @@ export function parseJavaFile(_filePath: string, content: string): ParseResult {
       if (isEntity) dbModels.add(name);
 
       const reqMap = pendingAnnotations.find((a) => /^@RequestMapping\b/.test(a.raw));
-      if (reqMap) {
-        const pMatch = reqMap.raw.match(/"([^"]+)"/);
-        if (pMatch) classBasePath = pMatch[1].replace(/\/+$/, "");
-      }
+      const pMatch = reqMap?.raw.match(/"([^"]+)"/);
+      const nextClassBasePath = pMatch ? pMatch[1].replace(/\/+$/, "") : "";
 
       const kind: ParsedSymbol["kind"] = isEntity
         ? "model"
@@ -79,11 +178,15 @@ export function parseJavaFile(_filePath: string, content: string): ParseResult {
         kind,
         signature: trimmed.replace(/\s*\{.*$/, ""),
         startLine: lineNum,
-        endLine: Math.min(lines.length, lineNum + 20),
+        endLine: findDeclarationEndLine(lines, i),
         exported: isPublic,
       });
 
-      currentClass = name;
+      classStack.push({
+        name,
+        endLine: findDeclarationEndLine(lines, i),
+        basePath: nextClassBasePath,
+      });
       pendingAnnotations = [];
       continue;
     }
@@ -103,7 +206,7 @@ export function parseJavaFile(_filePath: string, content: string): ParseResult {
         kind: currentClass ? "method" : "function",
         signature: `${name}(${params.slice(0, 80)})`,
         startLine: lineNum,
-        endLine: Math.min(lines.length, lineNum + 15),
+        endLine: findDeclarationEndLine(lines, i),
         exported: /^public\s/.test(trimmed),
         parentName: currentClass ?? undefined,
       });

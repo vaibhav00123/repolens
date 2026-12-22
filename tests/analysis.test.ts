@@ -66,6 +66,23 @@ export class AuthService {
     expect(parsed.apiEndpoints.some((e) => e.kind === "client_call" && e.method === "POST" && e.path === "/api/auth/login")).toBe(true);
   });
 
+  it("marks TypeScript files with parser diagnostics as basic rather than fully parsed", () => {
+    const parsed = parseTypeScriptFile("src/broken.ts", "export const broken = ;");
+
+    expect(parsed.analysisStatus).toBe("basic");
+    expect(parsed.parseNotes).toContain("line 1");
+  });
+
+  it("records the local name of aliased TypeScript named imports", () => {
+    const parsed = parseTypeScriptFile(
+      "src/server.ts",
+      'import { authRouter as localAuthRouter } from "./authRoutes";'
+    );
+
+    expect(parsed.imports[0]?.names).toContain("authRouter");
+    expect(parsed.imports[0]?.localNames).toContain("localAuthRouter");
+  });
+
   it("extracts Python classes, FastAPI routes, imports, docstrings, and env vars", () => {
     const py = `
 import os
@@ -91,6 +108,33 @@ async def create_user(name: str):
     expect(parsed.envVars).toContain("APP_SECRET");
   });
 
+  it("extracts all Flask route methods declared through methods=[...]", () => {
+    const py = [
+      "from flask import Flask",
+      "app = Flask(__name__)",
+      '@app.route("/items", methods=["GET", "POST", "PATCH"])',
+      "def items():",
+      "    return []",
+    ].join("\n");
+
+    const parsed = parsePythonFile("app/routes/items.py", py);
+    expect(parsed.apiEndpoints.map((endpoint) => endpoint.method)).toEqual(["GET", "POST", "PATCH"]);
+    expect(parsed.apiEndpoints.every((endpoint) => endpoint.path === "/items")).toBe(true);
+  });
+
+  it("preserves Python local names for aliased imports", () => {
+    const py = [
+      "from .routes import auth_router as localAuthRouter",
+      "import package.router as packageRouter",
+    ].join("\n");
+
+    const parsed = parsePythonFile("app/server.py", py);
+    expect(parsed.imports[0]?.names).toContain("auth_router");
+    expect(parsed.imports[0]?.localNames).toContain("localAuthRouter");
+    expect(parsed.imports[1]?.names).toHaveLength(0);
+    expect(parsed.imports[1]?.localNames).toContain("packageRouter");
+  });
+
   it("extracts Java Spring annotations, entities, methods, and imports", () => {
     const java = `
 package com.demo;
@@ -112,6 +156,16 @@ public class OrderController {
     expect(parsed.symbols.some((s) => s.name === "listOrders" && s.kind === "method")).toBe(true);
     expect(parsed.apiEndpoints.some((e) => e.method === "GET" && e.path === "/api/orders/list")).toBe(true);
     expect(parsed.envVars).toContain("ORDER_MODE");
+  });
+
+  it("normalizes Java static member imports to the declaring class", () => {
+    const parsed = parseJavaFile(
+      "src/Main.java",
+      "import static com.demo.Constants.MAX_VALUE;\npublic class Main {}"
+    );
+
+    expect(parsed.imports[0]?.specifier).toBe("com.demo.Constants");
+    expect(parsed.imports[0]?.names).toContain("MAX_VALUE");
   });
 });
 
@@ -161,6 +215,248 @@ describe("Dependency Resolution & Outdated Docs Check", () => {
         (d) => d.kind === "api_call" && d.sourcePath === "frontend/api.ts" && d.targetPath === "backend/authRoutes.ts"
       )
     ).toBe(true);
+  });
+
+  it("calculates exact Java class and method end lines using balanced braces", () => {
+    const java = [
+      "public class RangeController {",
+      "  public String first() {",
+      '    String text = "}";',
+      "    /* } */",
+      "    return text;",
+      "  }",
+      '  public String second() { return "ok"; }',
+      "}",
+    ].join("\n");
+
+    const parsed = parseJavaFile("src/RangeController.java", java);
+    const controller = parsed.symbols.find((symbol) => symbol.name === "RangeController");
+    const first = parsed.symbols.find((symbol) => symbol.name === "first");
+    const second = parsed.symbols.find((symbol) => symbol.name === "second");
+
+    expect(controller?.endLine).toBe(8);
+    expect(first?.endLine).toBe(6);
+    expect(second?.endLine).toBe(7);
+  });
+
+  it("resolves configured TypeScript path aliases with JSONC and fallback targets", () => {
+    const files = [
+      {
+        path: "src/api/client.ts",
+        language: "TypeScript",
+        category: "frontend",
+        imports: [{ specifier: "@shared/types", names: ["UserType"], line: 1 }],
+        exports: [],
+        apiEndpoints: [],
+        dbModels: [],
+        externalServices: [],
+      },
+      {
+        path: "common/types.ts",
+        language: "TypeScript",
+        category: "other",
+        imports: [],
+        exports: ["UserType"],
+        apiEndpoints: [],
+        dbModels: [],
+        externalServices: [],
+      },
+    ];
+
+    const result = resolveAllDependencies(files, [{
+      path: "tsconfig.json",
+      content: [
+        "{",
+        '  "compilerOptions": {',
+        '    "baseUrl": ".",',
+        '    "paths": { "@shared/*": ["src/shared/*", "common/*"], }, // trailing comma and comment',
+        "  },",
+        "}",
+      ].join("\n"),
+    }]);
+
+    expect(result.dependencies.some((dependency) =>
+      dependency.sourcePath === "src/api/client.ts" &&
+      dependency.targetPath === "common/types.ts"
+    )).toBe(true);
+  });
+
+  it("resolves Express router mounts when the imported router uses an alias", () => {
+    const result = resolveAllDependencies([
+      {
+        path: "backend/server.ts",
+        language: "TypeScript",
+        category: "entry",
+        imports: [{
+          specifier: "./authRoutes",
+          names: ["authRouter"],
+          localNames: ["localAuthRouter"],
+          line: 1,
+        }],
+        exports: [],
+        apiEndpoints: [{
+          method: "USE",
+          path: "/api/auth",
+          handler: "localAuthRouter",
+          line: 3,
+          kind: "router_mount",
+        }],
+        dbModels: [],
+        externalServices: [],
+      },
+      {
+        path: "backend/authRoutes.ts",
+        language: "TypeScript",
+        category: "api",
+        imports: [],
+        exports: ["authRouter"],
+        apiEndpoints: [{
+          method: "POST",
+          path: "/login",
+          handler: "login",
+          line: 5,
+          kind: "server_route",
+        }],
+        dbModels: [],
+        externalServices: [],
+      },
+    ], []);
+
+    expect(result.resolvedServerRoutes.some((route) =>
+      route.filePath === "backend/authRoutes.ts" && route.fullPath === "/api/auth/login"
+    )).toBe(true);
+  });
+
+  it("resolves Java wildcard imports to all direct package source files", () => {
+    const files = [
+      {
+        path: "app/Main.java",
+        language: "Java",
+        category: "entry",
+        imports: [{ specifier: "com.demo.*", names: [], line: 1 }],
+        exports: [],
+        apiEndpoints: [],
+        dbModels: [],
+        externalServices: [],
+      },
+      {
+        path: "module/src/main/java/com/demo/User.java",
+        language: "Java",
+        category: "model",
+        imports: [],
+        exports: ["User"],
+        apiEndpoints: [],
+        dbModels: [],
+        externalServices: [],
+      },
+      {
+        path: "module/src/main/java/com/demo/Order.java",
+        language: "Java",
+        category: "model",
+        imports: [],
+        exports: ["Order"],
+        apiEndpoints: [],
+        dbModels: [],
+        externalServices: [],
+      },
+      {
+        path: "module/src/main/java/com/demo/internal/Helper.java",
+        language: "Java",
+        category: "other",
+        imports: [],
+        exports: ["Helper"],
+        apiEndpoints: [],
+        dbModels: [],
+        externalServices: [],
+      },
+    ];
+
+    const result = resolveAllDependencies(files, []);
+    const targets = result.dependencies
+      .filter((dependency) => dependency.sourcePath === "app/Main.java")
+      .map((dependency) => dependency.targetPath)
+      .sort();
+
+    expect(targets).toEqual([
+      "module/src/main/java/com/demo/Order.java",
+      "module/src/main/java/com/demo/User.java",
+    ]);
+  });
+
+  it("does not choose arbitrary Python or Java targets when module names are ambiguous", () => {
+    const pythonFiles = [
+      {
+        path: "app/main.py",
+        language: "Python",
+        category: "entry",
+        imports: [{ specifier: "utils", names: [], line: 1 }],
+        exports: [],
+        apiEndpoints: [],
+        dbModels: [],
+        externalServices: [],
+      },
+      {
+        path: "packages/alpha/utils.py",
+        language: "Python",
+        category: "other",
+        imports: [],
+        exports: [],
+        apiEndpoints: [],
+        dbModels: [],
+        externalServices: [],
+      },
+      {
+        path: "packages/beta/utils.py",
+        language: "Python",
+        category: "other",
+        imports: [],
+        exports: [],
+        apiEndpoints: [],
+        dbModels: [],
+        externalServices: [],
+      },
+    ];
+    const pythonResult = resolveAllDependencies(pythonFiles, []);
+    expect(pythonResult.dependencies.some((dependency) =>
+      dependency.sourcePath === "app/main.py" && dependency.targetPath !== null
+    )).toBe(false);
+
+    const javaFiles = [
+      {
+        path: "src/Main.java",
+        language: "Java",
+        category: "entry",
+        imports: [{ specifier: "com.demo.User", names: ["User"], line: 1 }],
+        exports: [],
+        apiEndpoints: [],
+        dbModels: [],
+        externalServices: [],
+      },
+      {
+        path: "module-a/com/demo/User.java",
+        language: "Java",
+        category: "model",
+        imports: [],
+        exports: ["User"],
+        apiEndpoints: [],
+        dbModels: [],
+        externalServices: [],
+      },
+      {
+        path: "module-b/com/demo/User.java",
+        language: "Java",
+        category: "model",
+        imports: [],
+        exports: ["User"],
+        apiEndpoints: [],
+        dbModels: [],
+        externalServices: [],
+      },
+    ];
+    const javaResult = resolveAllDependencies(javaFiles, []);
+    expect(javaResult.dependencies.some((dependency) =>
+      dependency.sourcePath === "src/Main.java" && dependency.targetPath !== null
+    )).toBe(false);
   });
 
   it("flags missing file paths and missing npm scripts documented in Markdown", () => {

@@ -57,7 +57,10 @@ export interface ExcludedFileEntry {
 
 export interface ImportRef {
   specifier: string;
+  /** Imported/exported symbol names as written in the source module. */
   names: string[];
+  /** Local bindings visible inside the importing file (including import aliases). */
+  localNames?: string[];
   line: number;
   isDynamic?: boolean;
   resolvedPath?: string | null;
