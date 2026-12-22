@@ -1,5 +1,5 @@
 import type { SourceCitation } from "../types";
-import type { RetrievedChunk } from "../retrieval";
+import { getChunkEvidenceExcerpt, type RetrievedChunk } from "../retrieval";
 
 export interface AIProviderStatus {
   configured: boolean;
@@ -108,64 +108,80 @@ export function getAIProviderStatus(): AIProviderStatus {
 }
 
 function buildEvidenceContext(chunks: RetrievedChunk[]): string {
-  if (chunks.length === 0) return "(No matching indexed code chunks were retrieved.)";
-  return chunks
-    .map(
-      (c, idx) =>
-        `[Source ${idx + 1}] File: ${c.filePath} (lines ${c.startLine}-${c.endLine}${c.symbolName ? `, symbol: ${c.symbolName}` : ""})\n\`\`\`\n${c.content.slice(0, 1800)}\n\`\`\``
-    )
-    .join("\n\n");
+  const sections = chunks.flatMap((chunk) => {
+    const evidence = getChunkEvidenceExcerpt(chunk);
+    if (!evidence) return [];
+    return [
+      `[Source ${sections.length + 1}] File: ${chunk.filePath} (lines ${evidence.startLine}-${evidence.endLine}${chunk.symbolName ? `, symbol: ${chunk.symbolName}` : ""})\\n\\`\\`\\`\\n${evidence.content}\\n\\`\\`\\``
+    ];
+  });
+  return sections.length > 0
+    ? sections.join("\\n\\n")
+    : "(No complete source lines were available in the retrieved evidence.)";
 }
 
-function parseCitationsFromText(
+export function parseCitationsFromText(
   text: string,
   allowedChunks: RetrievedChunk[]
-): Array<{ filePath: string; startLine?: number; endLine?: number; symbolName?: string }> {
-  const results: Array<{ filePath: string; startLine?: number; endLine?: number; symbolName?: string }> = [];
-  const seen = new Set<string>();
+): Array<{ filePath: string; startLine: number; endLine: number; symbolName?: string }> {
   const allowedPaths = new Map<string, RetrievedChunk[]>();
-  for (const c of allowedChunks) {
-    const list = allowedPaths.get(c.filePath) ?? [];
-    list.push(c);
-    allowedPaths.set(c.filePath, list);
+  for (const chunk of allowedChunks) {
+    const entries = allowedPaths.get(chunk.filePath) ?? [];
+    entries.push(chunk);
+    allowedPaths.set(chunk.filePath, entries);
   }
 
-  // Match explicit `path/to/file.ts` (lines X-Y) or `path/to/file.ts:X`
-  const matches = text.matchAll(
-    /`([A-Za-z0-9_.\-/]+\.[A-Za-z0-9]+)`(?:\s*(?:\(|,\s*)?lines?\s*(\d+)(?:\s*[–\-]\s*(\d+))?|:(\d+))?/gi
-  );
-  for (const m of matches) {
-    const filePath = m[1];
-    if (!allowedPaths.has(filePath)) continue;
-    const startLine = Number(m[2] ?? m[4]) || allowedPaths.get(filePath)?.[0]?.startLine;
-    const endLine = Number(m[3]) || startLine;
-    const key = `${filePath}:${startLine ?? ""}`;
+  const results: Array<{ filePath: string; startLine: number; endLine: number; symbolName?: string }> = [];
+  const seen = new Set<string>();
+
+  // The model must cite an exact retrieved path in backticks, with an optional
+  // line range immediately after it. Basename-only citations are deliberately rejected.
+  for (const match of text.matchAll(/`([^`\\r\\n]+)`/g)) {
+    const filePath = match[1].trim();
+    const candidates = allowedPaths.get(filePath);
+    if (!candidates?.length) continue;
+
+    const afterPath = text.slice((match.index ?? 0) + match[0].length);
+    const rangeMatch = afterPath.match(/^\\s*\\(\\s*lines?\\s+(\\d+)(?:\\s*[–-]\\s*(\\d+))?\\s*\\)/i);
+    const lineMatch = afterPath.match(/^\\s*:\\s*(\\d+)/);
+
+    const requestedStart = rangeMatch
+      ? Number(rangeMatch[1])
+      : lineMatch
+        ? Number(lineMatch[1])
+        : undefined;
+    const requestedEnd = rangeMatch
+      ? Number(rangeMatch[2] ?? rangeMatch[1])
+      : requestedStart;
+
+    const chosen = candidates.find((chunk) => {
+      const evidence = getChunkEvidenceExcerpt(chunk);
+      if (!evidence) return false;
+      if (requestedStart === undefined || requestedEnd === undefined) return true;
+      return (
+        Number.isSafeInteger(requestedStart) &&
+        Number.isSafeInteger(requestedEnd) &&
+        requestedStart >= evidence.startLine &&
+        requestedEnd >= requestedStart &&
+        requestedEnd <= evidence.endLine
+      );
+    });
+    if (!chosen) continue;
+
+    const evidence = getChunkEvidenceExcerpt(chosen);
+    if (!evidence) continue;
+    const startLine = requestedStart ?? evidence.startLine;
+    const endLine = requestedEnd ?? evidence.endLine;
+    const key = `${filePath}:${startLine}-${endLine}`;
     if (seen.has(key)) continue;
     seen.add(key);
+
     results.push({
       filePath,
       startLine,
       endLine,
-      symbolName: allowedPaths.get(filePath)?.[0]?.symbolName ?? undefined,
+      symbolName: chosen.symbolName ?? undefined,
     });
-  }
-
-  // Fallback: cite the retrieved chunks directly if model mentioned the path without backticks
-  if (results.length === 0) {
-    for (const c of allowedChunks.slice(0, 5)) {
-      if (text.includes(c.filePath) || text.includes(c.filePath.split("/").pop() ?? "")) {
-        const key = `${c.filePath}:${c.startLine}`;
-        if (!seen.has(key)) {
-          seen.add(key);
-          results.push({
-            filePath: c.filePath,
-            startLine: c.startLine,
-            endLine: c.endLine,
-            symbolName: c.symbolName ?? undefined,
-          });
-        }
-      }
-    }
   }
 
   return results;
