@@ -8,6 +8,8 @@ export async function DELETE(
 ) {
   try {
     const { id, convId } = await context.params;
+    const access = await requireProjectAccess(id);
+    if (!access.ok) return access.response;
     const conv = await prisma.conversation.findFirst({
       where: { id: convId, projectId: id },
     });
