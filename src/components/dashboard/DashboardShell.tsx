@@ -24,6 +24,7 @@ import {
   X,
 } from "lucide-react";
 import { BrandLogo } from "../BrandLogo";
+import { AccountMenu } from "../AccountMenu";
 import { useTheme } from "../ThemeProvider";
 import { ErrorBanner } from "../ErrorBanner";
 import type { ErrorDetail } from "@/lib/types";
@@ -56,7 +57,13 @@ const NAV_ITEMS: Array<{
 
 const VALID_TABS = new Set<DashboardTab>(NAV_ITEMS.map((i) => i.id));
 
-export function DashboardShell({ projectId }: { projectId: string }) {
+export function DashboardShell({
+  projectId,
+  user,
+}: {
+  projectId: string;
+  user: { name: string | null; githubLogin: string; image: string | null };
+}) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { theme, toggleTheme } = useTheme();
@@ -453,6 +460,7 @@ export function DashboardShell({ projectId }: { projectId: string }) {
                 {aiStatus.configured ? `${aiStatus.provider}` : "Static Mode"}
               </span>
             )}
+            <AccountMenu name={user.name} githubLogin={user.githubLogin} image={user.image} />
           </div>
         </header>
 
