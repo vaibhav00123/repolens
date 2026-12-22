@@ -37,11 +37,11 @@ describe("Retrieved evidence ranges and AI citation parsing", () => {
     const chunk = makeChunk({
       startLine: 30,
       endLine: 31,
-      content: "first line\\nsecond line\\nundeclared third line",
+      content: "first line\nsecond line\nundeclared third line",
     });
 
     expect(getChunkEvidenceExcerpt(chunk)).toEqual({
-      content: "first line\\nsecond line",
+      content: "first line\nsecond line",
       startLine: 30,
       endLine: 31,
     });
