@@ -1,12 +1,12 @@
 import { NextResponse } from "next/server";
-export const maxDuration = 120;
-
 import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { retrieveRelevantChunks, verifyCitations } from "@/lib/retrieval";
 import { generateRepoAnswer } from "@/lib/ai/provider";
 import { errorToResponse } from "@/lib/apiHelpers";
 import { truncate } from "@/lib/utils";
+
+export const maxDuration = 120;
 
 const schema = z.object({
   question: z.string().min(1).max(2000),
