@@ -1,12 +1,12 @@
 import { NextResponse } from "next/server";
-export const maxDuration = 120;
-
 import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { generateFileExplanation } from "@/lib/ai/provider";
 import { errorToResponse } from "@/lib/apiHelpers";
 import { safeJsonParse } from "@/lib/utils";
 import type { ImportRef } from "@/lib/types";
+
+export const maxDuration = 120;
 
 const schema = z.object({
   path: z.string().min(1),
