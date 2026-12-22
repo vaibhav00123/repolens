@@ -51,7 +51,7 @@ export function getAIProviderStatus(): AIProviderStatus {
     return {
       configured: true,
       provider: "gemini",
-      model: process.env.GEMINI_MODEL?.trim() || "gemini-2.0-flash",
+      model: process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite",
       envHint: "GEMINI_API_KEY configured",
     };
   }
@@ -85,7 +85,7 @@ export function getAIProviderStatus(): AIProviderStatus {
     return {
       configured: true,
       provider: "gemini",
-      model: process.env.GEMINI_MODEL?.trim() || "gemini-2.0-flash",
+      model: process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite",
       envHint: "GEMINI_API_KEY configured",
     };
   }
@@ -373,7 +373,7 @@ async function callConfiguredProvider(
     const url =
       "https://generativelanguage.googleapis.com/v1beta/models/" +
       encodeURIComponent(status.model!) +
-      ":generateContent?key=" + encodeURIComponent(apiKey);
+      ":generateContent";
     const contents = messages.map((message) => ({
       role: message.role === "assistant" ? "model" : "user",
       parts: [{ text: message.content }],
@@ -382,7 +382,10 @@ async function callConfiguredProvider(
       url,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemPrompt }] },
           contents,
