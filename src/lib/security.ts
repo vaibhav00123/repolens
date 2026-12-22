@@ -180,8 +180,9 @@ export function sanitizeArchivePath(rawPath: string): string | null {
 }
 
 const SENSITIVE_FILE_PATTERNS = [
-  /(^|\/)\.env$/i,
-  /(^|\/)\.env\.(local|development|production|staging|test)$/i,
+  // Treat every real .env variant as sensitive (for example .env.development.local).
+  // Explicit template exclusions below keep sample files indexable.
+  /(^|\/)\.env(?:\.[^/]+)?$/i,
   /(^|\/)id_rsa$/i,
   /(^|\/)id_ed25519$/i,
   /\.pem$/i,
@@ -190,6 +191,7 @@ const SENSITIVE_FILE_PATTERNS = [
   /\.pfx$/i,
   /(^|\/)credentials\.json$/i,
   /(^|\/)service[-_]?account.*\.json$/i,
+
 ];
 
 const ENV_TEMPLATE_PATTERNS = [

@@ -1,4 +1,5 @@
 import JSZip from "jszip";
+import type { Readable } from "node:stream";
 import { LIMITS, sanitizeArchivePath } from "../security";
 import { RepoLensError, type ExcludedFileEntry, type RawRepoFile } from "../types";
 
@@ -6,6 +7,150 @@ export interface ExtractionResult {
   files: RawRepoFile[];
   excluded: ExcludedFileEntry[];
   rootPrefixStripped: string | null;
+}
+
+interface ZipEntryMetadata {
+  crc32?: number;
+  uncompressedSize?: number;
+}
+
+type BoundedEntryResult =
+  | { status: "ok"; buffer: Buffer }
+  | { status: "too_large"; observedBytes: number };
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let index = 0; index < 256; index++) {
+    let value = index;
+    for (let bit = 0; bit < 8; bit++) {
+      value = (value & 1) === 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+    }
+    table[index] = value >>> 0;
+  }
+  return table;
+})();
+
+function updateCrc32(crc: number, chunk: Buffer): number {
+  let value = crc;
+  for (let index = 0; index < chunk.length; index++) {
+    value = CRC32_TABLE[(value ^ chunk[index]) & 0xff] ^ (value >>> 8);
+  }
+  return value >>> 0;
+}
+
+function corruptedZipError(): RepoLensError {
+  return new RepoLensError({
+    code: "CORRUPTED_ZIP",
+    message: "Could not read the ZIP archive.",
+    reason: "A file entry is corrupted, has an invalid checksum, or uses unsupported compression data.",
+    recoveryAction: "Re-create the ZIP archive (unencrypted) and upload it again.",
+    retryable: true,
+  });
+}
+
+function repositoryTooLargeError(): RepoLensError {
+  return new RepoLensError({
+    code: "REPOSITORY_TOO_LARGE",
+    message: "Repository exceeds maximum uncompressed analysis size.",
+    recoveryAction: "Remove large assets or generated files and upload again.",
+    retryable: true,
+  });
+}
+
+/**
+ * Decompress one entry through JSZip's Node stream API and retain at most maxBytes.
+ * CRC is calculated during this bounded pass, avoiding JSZip's eager all-entry CRC pass.
+ */
+async function readEntryWithinLimit(
+  entry: JSZip.JSZipObject,
+  maxBytes: number
+): Promise<BoundedEntryResult> {
+  const stream = entry.nodeStream("nodebuffer") as Readable;
+
+  return new Promise<BoundedEntryResult>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let crc = 0xffffffff;
+    let exceeded = false;
+    let observedBytes = 0;
+    let settled = false;
+
+    const cleanup = () => {
+      stream.removeListener("data", onData);
+      stream.removeListener("end", onEnd);
+      stream.removeListener("error", onError);
+      stream.removeListener("close", onClose);
+    };
+
+    const finishTooLarge = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve({ status: "too_large", observedBytes });
+    };
+
+    const fail = () => {
+      if (settled) return;
+      settled = true;
+      stream.destroy();
+      cleanup();
+      reject(corruptedZipError());
+    };
+
+    const onData = (value: Buffer | Uint8Array | string) => {
+      if (settled || exceeded) return;
+      const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value);
+      if (totalBytes + chunk.length > maxBytes) {
+        exceeded = true;
+        observedBytes = totalBytes + chunk.length;
+        chunks.length = 0;
+        // Stop decompression immediately. Resolve after the stream closes.
+        stream.pause();
+        stream.destroy();
+        return;
+      }
+
+      chunks.push(chunk);
+      totalBytes += chunk.length;
+      crc = updateCrc32(crc, chunk);
+    };
+
+    const onEnd = () => {
+      if (settled) return;
+      if (exceeded) {
+        finishTooLarge();
+        return;
+      }
+
+      const metadata = (entry as JSZip.JSZipObject & { _data?: ZipEntryMetadata })._data;
+      const expectedCrc = metadata?.crc32;
+      const actualCrc = (crc ^ 0xffffffff) >>> 0;
+      if (typeof expectedCrc === "number" && actualCrc !== (expectedCrc >>> 0)) {
+        fail();
+        return;
+      }
+
+      settled = true;
+      cleanup();
+      resolve({ status: "ok", buffer: Buffer.concat(chunks, totalBytes) });
+    };
+
+    const onError = () => {
+      if (exceeded) finishTooLarge();
+      else fail();
+    };
+
+    const onClose = () => {
+      if (settled) return;
+      if (exceeded) finishTooLarge();
+      else fail();
+    };
+
+    stream.on("data", onData);
+    stream.once("end", onEnd);
+    stream.once("error", onError);
+    stream.once("close", onClose);
+  });
 }
 
 /**
@@ -37,7 +182,9 @@ export async function extractZipSafely(
 
   let zip: JSZip;
   try {
-    zip = await JSZip.loadAsync(zipBuffer, { checkCRC32: true });
+    // CRC is checked per entry while streaming below. Enabling JSZip's global
+    // checkCRC32 here would eagerly decompress every entry before our size caps run.
+    zip = await JSZip.loadAsync(zipBuffer, { checkCRC32: false });
   } catch {
     throw new RepoLensError({
       code: "CORRUPTED_ZIP",
@@ -94,7 +241,7 @@ export async function extractZipSafely(
     });
   }
 
-  // Strip single common top-level root directory (standard GitHub ZIP structure like repo-main/...)
+  // Strip single common top-level root directory (standard GitHub ZIP structure like repo-main/...).
   let rootPrefixStripped: string | null = null;
   const firstSegments = new Set(
     validEntries
@@ -109,6 +256,8 @@ export async function extractZipSafely(
 
   const files: RawRepoFile[] = [];
   let totalUncompressed = 0;
+  const maxFileBytes = Math.max(0, Math.floor(LIMITS.maxFileBytes));
+  const maxTotalBytes = Math.max(0, Math.floor(LIMITS.maxTotalUncompressedBytes));
 
   for (const { entry, safePath } of validEntries) {
     const finalPath =
@@ -118,40 +267,72 @@ export async function extractZipSafely(
 
     if (!finalPath) continue;
 
-    // Quickly skip clearly huge/excluded directories before decompressing to stay safe against zip bombs
+    // Skip generated/dependency folders before opening their decompression streams.
     const parts = finalPath.split("/");
     if (
-      parts.slice(0, -1).some((p) =>
-        ["node_modules", ".git", "__MACOSX", "dist", "build", ".next", ".venv", "venv", "vendor", "target"].includes(p)
+      parts.slice(0, -1).some((part) =>
+        ["node_modules", ".git", "__MACOSX", "dist", "build", ".next", ".venv", "venv", "vendor", "target"].includes(part)
       )
     ) {
       excluded.push({ path: finalPath, reason: "Excluded directory" });
       continue;
     }
 
-    const buffer = await entry.async("nodebuffer");
-    totalUncompressed += buffer.length;
-    if (totalUncompressed > LIMITS.maxTotalUncompressedBytes) {
+    const remainingTotal = maxTotalBytes - totalUncompressed;
+    if (remainingTotal <= 0) {
       excluded.push({
         path: finalPath,
-        reason: `Skipped: repository uncompressed size limit (${Math.round(LIMITS.maxTotalUncompressedBytes / (1024 * 1024))} MB) reached`,
-        size: buffer.length,
+        reason: `Skipped: repository uncompressed size limit (${Math.round(maxTotalBytes / (1024 * 1024))} MB) reached`,
       });
-      if (files.length === 0) {
-        throw new RepoLensError({
-          code: "REPOSITORY_TOO_LARGE",
-          message: "Repository exceeds maximum uncompressed analysis size.",
-          recoveryAction: "Remove large assets or generated files and upload again.",
-          retryable: true,
-        });
-      }
+      if (files.length === 0) throw repositoryTooLargeError();
       break;
     }
 
+    const entryLimit = Math.min(maxFileBytes, remainingTotal);
+    const metadata = (entry as JSZip.JSZipObject & { _data?: ZipEntryMetadata })._data;
+    const declaredSize = metadata?.uncompressedSize;
+    const declaredOversized =
+      typeof declaredSize === "number" && Number.isFinite(declaredSize) && declaredSize > entryLimit;
+
+    if (declaredOversized) {
+      const exceededRepositoryLimit = declaredSize > remainingTotal;
+      excluded.push({
+        path: finalPath,
+        reason: exceededRepositoryLimit
+          ? `Skipped: repository uncompressed size limit (${Math.round(maxTotalBytes / (1024 * 1024))} MB) reached`
+          : `Skipped: file exceeds maximum analysis size (${Math.round(maxFileBytes / 1024)} KB)`,
+        size: declaredSize,
+      });
+      if (exceededRepositoryLimit) {
+        if (files.length === 0) throw repositoryTooLargeError();
+        break;
+      }
+      continue;
+    }
+
+    const extracted = await readEntryWithinLimit(entry, entryLimit);
+    if (extracted.status === "too_large") {
+      const exceededRepositoryLimit = extracted.observedBytes > remainingTotal;
+      totalUncompressed += extracted.observedBytes;
+      excluded.push({
+        path: finalPath,
+        reason: exceededRepositoryLimit
+          ? `Skipped: repository uncompressed size limit (${Math.round(maxTotalBytes / (1024 * 1024))} MB) reached`
+          : `Skipped: file exceeds maximum analysis size (${Math.round(maxFileBytes / 1024)} KB)`,
+        size: extracted.observedBytes,
+      });
+      if (exceededRepositoryLimit) {
+        if (files.length === 0) throw repositoryTooLargeError();
+        break;
+      }
+      continue;
+    }
+
+    totalUncompressed += extracted.buffer.length;
     files.push({
       path: finalPath,
-      content: buffer,
-      size: buffer.length,
+      content: extracted.buffer,
+      size: extracted.buffer.length,
     });
   }
 
