@@ -13,6 +13,12 @@ export interface GitHubFetchResult {
   excluded: ExcludedFileEntry[];
 }
 
+interface GuardedResponse {
+  response: Response;
+  signal: AbortSignal;
+  cleanup: () => void;
+}
+
 function getGitHubHeaders(): Record<string, string> {
   const headers: Record<string, string> = {
     "User-Agent": "RepoLens/1.0",
@@ -30,10 +36,14 @@ async function fetchWithHostGuard(
   headers: Record<string, string>,
   timeoutMs = 20000,
   maxRedirects = 4
-): Promise<Response> {
+): Promise<GuardedResponse> {
   let currentUrl = initialUrl;
+  let currentHeaders = { ...headers };
+  const deadline = Date.now() + timeoutMs;
 
   for (let hop = 0; hop <= maxRedirects; hop++) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) throw timeoutError();
     let parsed: URL;
     try {
       parsed = new URL(currentUrl);
@@ -50,53 +60,70 @@ async function fetchWithHostGuard(
       throw new RepoLensError({
         code: "BLOCKED_REDIRECT_HOST",
         message: "Blocked redirect to an unapproved external host.",
-        reason: `Redirect target "${parsed.hostname}" is outside allowed GitHub domains.`,
+        reason: "Redirect target \"" + parsed.hostname + "\" is outside allowed GitHub domains.",
         recoveryAction: "Download the repository locally and use Upload ZIP.",
         retryable: false,
       });
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timer = setTimeout(() => controller.abort(), remainingMs);
     let response: Response;
     try {
       response = await fetch(currentUrl, {
-        headers,
+        headers: currentHeaders,
         redirect: "manual",
         signal: controller.signal,
       });
     } catch (err) {
-      const isTimeout = err instanceof Error && err.name === "AbortError";
-      throw new RepoLensError({
-        code: isTimeout ? "GITHUB_TIMEOUT" : "NETWORK_ERROR",
-        message: isTimeout
-          ? "Request to GitHub timed out."
-          : "Could not reach GitHub API.",
-        reason: isTimeout
-          ? "The repository may be large or network latency is high."
-          : "A network error or outbound firewall blocked the connection to api.github.com.",
-        recoveryAction:
-          "Check your internet connection and retry, or download the repository ZIP from GitHub and use Upload ZIP.",
-        retryable: true,
-      }, 502);
-    } finally {
       clearTimeout(timer);
+      if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+        throw timeoutError();
+      }
+      throw networkError("Could not reach GitHub.");
+    }
+
+    if (controller.signal.aborted) {
+      await cancelResponseBody(response);
+      clearTimeout(timer);
+      throw timeoutError();
     }
 
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get("location");
-      if (!location) return response;
-      currentUrl = new URL(location, currentUrl).toString();
-      // Do not forward GitHub Authorization header to codeload if signed URL
-      if (new URL(currentUrl).hostname === "codeload.github.com" && headers.Authorization) {
-        const nextHeaders = { ...headers };
-        delete nextHeaders.Authorization;
-        headers = nextHeaders;
+      if (location) {
+        let redirectedUrl: URL;
+        try {
+          redirectedUrl = new URL(location, currentUrl);
+        } catch {
+          clearTimeout(timer);
+          await cancelResponseBody(response);
+          throw new RepoLensError({
+            code: "INVALID_REDIRECT",
+            message: "GitHub returned an invalid download redirect.",
+            recoveryAction: "Retry importing the repository, or upload a ZIP archive instead.",
+            retryable: true,
+          });
+        }
+
+        await cancelResponseBody(response);
+        clearTimeout(timer);
+        currentUrl = redirectedUrl.toString();
+
+        // Credentials are only sent to the GitHub API host, never to archive/CDN hosts.
+        if (redirectedUrl.hostname.toLowerCase() !== "api.github.com") {
+          delete currentHeaders.Authorization;
+        }
+        continue;
       }
-      continue;
     }
 
-    return response;
+    // Keep the timer alive until the caller has consumed or cancelled the response body.
+    return {
+      response,
+      signal: controller.signal,
+      cleanup: () => clearTimeout(timer),
+    };
   }
 
   throw new RepoLensError({
@@ -171,6 +198,92 @@ function handleGitHubStatus(response: Response, owner: string, repo: string): vo
   }, 502);
 }
 
+async function readJson<T>(guarded: GuardedResponse): Promise<T> {
+  try {
+    return (await guarded.response.json()) as T;
+  } catch {
+    if (guarded.signal.aborted) throw timeoutError();
+    throw networkError("GitHub returned an unreadable response.");
+  } finally {
+    guarded.cleanup();
+  }
+}
+
+async function readArchiveBounded(guarded: GuardedResponse): Promise<Buffer> {
+  const { response, signal } = guarded;
+  const maxZipBytes = Math.max(0, Math.floor(LIMITS.maxZipBytes));
+  const rawLength = response.headers.get("content-length");
+  const contentLength = rawLength && /^\\d+$/.test(rawLength) ? BigInt(rawLength) : null;
+
+  if (contentLength !== null && contentLength > BigInt(maxZipBytes)) {
+    await cancelResponseBody(response);
+    const reportedBytes = contentLength <= BigInt(Number.MAX_SAFE_INTEGER)
+      ? Number(contentLength)
+      : undefined;
+    throw tooLargeError(reportedBytes);
+  }
+
+  if (!response.body) {
+    throw networkError("GitHub returned an empty or unreadable archive response.");
+  }
+
+  const reader = response.body.getReader();
+  let buffer = Buffer.allocUnsafe(Math.min(maxZipBytes, 64 * 1024));
+  let totalBytes = 0;
+  const cancelOnAbort = () => {
+    void reader.cancel().catch(() => {
+      // The response may already have been cancelled by the abort.
+    });
+  };
+  signal.addEventListener("abort", cancelOnAbort, { once: true });
+
+  try {
+    while (true) {
+      if (signal.aborted) throw timeoutError();
+      const { done, value } = await reader.read();
+      if (signal.aborted) throw timeoutError();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+
+      if (totalBytes + value.byteLength > maxZipBytes) {
+        await reader.cancel();
+        throw tooLargeError(totalBytes + value.byteLength);
+      }
+
+      const nextTotal = totalBytes + value.byteLength;
+      if (nextTotal > buffer.length) {
+        const nextCapacity = Math.min(
+          maxZipBytes,
+          Math.max(nextTotal, buffer.length * 2)
+        );
+        const expanded = Buffer.allocUnsafe(nextCapacity);
+        buffer.copy(expanded, 0, 0, totalBytes);
+        buffer = expanded;
+      }
+      buffer.set(value, totalBytes);
+      totalBytes = nextTotal;
+    }
+
+    if (signal.aborted) throw timeoutError();
+    if (totalBytes === 0) {
+      throw networkError("GitHub returned an empty repository archive.");
+    }
+
+    return buffer.subarray(0, totalBytes);
+  } catch (err) {
+    if (err instanceof RepoLensError) throw err;
+    if (signal.aborted) throw timeoutError();
+    throw networkError();
+  } finally {
+    signal.removeEventListener("abort", cancelOnAbort);
+    try {
+      reader.releaseLock();
+    } catch {
+      // A cancelled or errored stream may already have released its reader.
+    }
+  }
+}
+
 /**
  * Fetches metadata and archive contents of a public GitHub repository safely.
  */
@@ -179,21 +292,27 @@ export async function fetchPublicGitHubRepo(rawUrl: string): Promise<GitHubFetch
   const headers = getGitHubHeaders();
 
   // 1. Repository metadata
-  const metaUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
-  const metaRes = await fetchWithHostGuard(metaUrl, headers);
-  handleGitHubStatus(metaRes, owner, repo);
-
-  const meta = (await metaRes.json()) as {
+  const metaUrl = "https://api.github.com/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repo);
+  const metaFetch = await fetchWithHostGuard(metaUrl, headers);
+  let meta: {
     default_branch?: string;
     description?: string | null;
     private?: boolean;
     size?: number;
   };
+  try {
+    handleGitHubStatus(metaFetch.response, owner, repo);
+    meta = await readJson(metaFetch);
+  } catch (err) {
+    await cancelResponseBody(metaFetch.response);
+    metaFetch.cleanup();
+    throw err;
+  }
 
   if (meta.private) {
     throw new RepoLensError({
       code: "PRIVATE_REPO_UNSUPPORTED",
-      message: `Repository "${owner}/${repo}" is private.`,
+      message: "Repository \"" + owner + "/" + repo + "\" is private.",
       reason: "Private repository OAuth is planned for a future release.",
       recoveryAction: "Use a public repository or upload a local ZIP archive.",
       retryable: false,
@@ -205,42 +324,38 @@ export async function fetchPublicGitHubRepo(rawUrl: string): Promise<GitHubFetch
   // 2. Latest commit hash (best effort)
   let commitHash: string | null = null;
   try {
-    const commitUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(defaultBranch)}`;
-    const commitRes = await fetchWithHostGuard(commitUrl, headers, 10000);
-    if (commitRes.ok) {
-      const commitData = (await commitRes.json()) as { sha?: string };
-      commitHash = commitData.sha?.slice(0, 12) ?? null;
+    const commitUrl = "https://api.github.com/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repo) + "/commits/" + encodeURIComponent(defaultBranch);
+    const commitFetch = await fetchWithHostGuard(commitUrl, headers, 10000);
+    try {
+      if (commitFetch.response.ok) {
+        const commitData = await readJson<{ sha?: string }>(commitFetch);
+        commitHash = commitData.sha?.slice(0, 12) ?? null;
+      } else {
+        await cancelResponseBody(commitFetch.response);
+        commitFetch.cleanup();
+      }
+    } catch {
+      await cancelResponseBody(commitFetch.response);
+      commitFetch.cleanup();
+      // Non-fatal: continue without commit hash.
     }
   } catch {
-    // Non-fatal: continue without commit hash
+    // Non-fatal: continue without commit hash.
   }
 
-  // 3. Download repository archive (zipball)
-  const zipUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/zipball/${encodeURIComponent(defaultBranch)}`;
-  const zipRes = await fetchWithHostGuard(zipUrl, headers, 45000);
-  handleGitHubStatus(zipRes, owner, repo);
-
-  const contentLength = Number(zipRes.headers.get("content-length") ?? 0);
-  if (contentLength > LIMITS.maxZipBytes) {
-    throw new RepoLensError({
-      code: "REPOSITORY_TOO_LARGE",
-      message: `Repository archive exceeds the ${Math.round(LIMITS.maxZipBytes / (1024 * 1024))} MB limit.`,
-      reason: `Reported archive size is ${(contentLength / (1024 * 1024)).toFixed(1)} MB.`,
-      recoveryAction:
-        "Download the repository locally, remove large assets/generated folders, and use Upload ZIP.",
-      retryable: false,
-    }, 413);
-  }
-
-  const arrayBuffer = await zipRes.arrayBuffer();
-  const buffer = Buffer.from(arrayBuffer);
-  if (buffer.length > LIMITS.maxZipBytes) {
-    throw new RepoLensError({
-      code: "REPOSITORY_TOO_LARGE",
-      message: `Repository archive exceeds the ${Math.round(LIMITS.maxZipBytes / (1024 * 1024))} MB limit.`,
-      recoveryAction: "Exclude large assets and upload a trimmed ZIP archive.",
-      retryable: false,
-    }, 413);
+  // 3. Download repository archive (zipball). The timeout remains active while
+  // the response body is streamed, not merely until the response headers arrive.
+  const zipUrl = "https://api.github.com/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repo) + "/zipball/" + encodeURIComponent(defaultBranch);
+  const zipFetch = await fetchWithHostGuard(zipUrl, headers, 45000);
+  let buffer: Buffer;
+  try {
+    handleGitHubStatus(zipFetch.response, owner, repo);
+    buffer = await readArchiveBounded(zipFetch);
+  } catch (err) {
+    await cancelResponseBody(zipFetch.response);
+    throw err;
+  } finally {
+    zipFetch.cleanup();
   }
 
   const extracted = await extractZipSafely(buffer);
