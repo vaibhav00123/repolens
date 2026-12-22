@@ -82,7 +82,7 @@ async function fetchWithHostGuard(
   maxRedirects = 4
 ): Promise<GuardedResponse> {
   let currentUrl = initialUrl;
-  let currentHeaders = { ...headers };
+  const currentHeaders = { ...headers };
   const deadline = Date.now() + timeoutMs;
 
   for (let hop = 0; hop <= maxRedirects; hop++) {
