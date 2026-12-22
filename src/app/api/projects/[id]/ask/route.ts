@@ -19,6 +19,8 @@ export async function POST(
 ) {
   try {
     const { id } = await context.params;
+    const access = await requireProjectAccess(id);
+    if (!access.ok) return access.response;
     const raw = await req.json().catch(() => null);
     const parsed = schema.safeParse(raw);
     if (!parsed.success) {
