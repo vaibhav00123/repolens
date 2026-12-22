@@ -1,0 +1,61 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String      @id @default(cuid())
+  email        String      @unique
+  name         String
+  passwordHash String
+  role         String      @default("member")
+  createdAt    DateTime    @default(now())
+  tasks        Task[]
+  attachments  Attachment[]
+  workspace    Workspace?  @relation(fields: [workspaceId], references: [id])
+  workspaceId  String?
+}
+
+model Workspace {
+  id        String   @id @default(cuid())
+  name      String
+  plan      String   @default("free")
+  stripeId  String?
+  createdAt DateTime @default(now())
+  users     User[]
+  tasks     Task[]
+}
+
+model Task {
+  id          String       @id @default(cuid())
+  title       String
+  description String?
+  status      String       @default("todo")
+  priority    String       @default("medium")
+  workspaceId String
+  assigneeId  String?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  workspace   Workspace    @relation(fields: [workspaceId], references: [id])
+  assignee    User?        @relation(fields: [assigneeId], references: [id])
+  attachments Attachment[]
+}
+
+model Attachment {
+  id         String   @id @default(cuid())
+  taskId     String
+  uploaderId String
+  filename   String
+  mimeType   String
+  sizeBytes  Int
+  storageKey String
+  createdAt  DateTime @default(now())
+
+  task     Task @relation(fields: [taskId], references: [id])
+  uploader User @relation(fields: [uploaderId], references: [id])
+}

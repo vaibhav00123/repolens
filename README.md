@@ -1,216 +1,253 @@
-# 🔭 RepoLens
+# RepoLens
 
-**Understand Any Codebase. Without Getting Lost.**
+> **Understand Any Codebase. Without Getting Lost.**
+>
+> Turn unfamiliar repositories into interactive architecture maps, understandable documentation, and searchable engineering knowledge.
 
-RepoLens is an AI-powered codebase understanding platform. Paste a public
-GitHub repository URL, upload a ZIP, or open the built-in demo project, and
-RepoLens statically analyses the real code into an interactive architecture
-map, searchable engineering knowledge, and evidence-backed answers.
+RepoLens is a full-stack codebase understanding platform built with **Next.js (App Router)**, **TypeScript**, **Tailwind CSS**, **Prisma + SQLite**, **React Flow**, **Mermaid**, and **Highlight.js**. It performs deterministic static code analysis first—never executing imported repository code—and layers optional, provider-independent AI synthesis strictly grounded in verified repository evidence.
 
-Built for developers joining an unfamiliar codebase: a new job, a college
-project, a client's repo, or a first open-source contribution.
+---
 
-## Demo flow (2 minutes)
+## Key Features
 
-1. Open the app and click **Explore Demo Project** (a small clinic-booking app).
-2. **Overview** — languages, frameworks, entry points, important files.
-3. **Architecture** — graph built from real imports. Solid green edges are
-   verified imports; dashed amber edges are inferred (labelled). Click a node.
-4. **File Explorer** — open `backend/services/authService.js`, click
-   **Explain This File**.
-5. **Ask RepoLens** — ask "Where is authentication implemented?" and open the
-   `file:line` citations. Ask about something that does not exist and it
-   honestly says it could not verify it.
-6. **Impact Analysis** — pick `backend/models/userModel.js` and generate the
-   change checklist.
-7. Then paste your own public GitHub repo URL and repeat.
+- **Landing Page & Dual Import Flow**
+  - Import any public **GitHub repository URL** (with strict HTTPS/SSRF validation, rate-limit handling, private-repo messaging, and redirect host allowlisting).
+  - Upload a local **`.zip` repository archive** (with drag-and-drop, size/entry limits, CRC32 check, zip-bomb defense, and path-traversal blocking including `unsafeOriginalName` detection).
+  - **Built-in Demo Project (`TaskPulse`)** analyzed directly from disk by the real RepoLens engine (no fake hardcoded dashboard data).
+- **Project Overview**
+  - Repository metadata, language distribution by indexed lines, detected frameworks and external integrations, plain-English summary grounded in repo evidence, clickable entry points, dependencies table, config/test/doc inventories, and an expandable excluded-files transparency log.
+- **Interactive Architecture Map (`@xyflow/react`)**
+  - Deterministic layered graph built strictly from resolved imports, Express/Next.js/FastAPI/Spring routes, client API calls (`fetch`/`axios`), Prisma DB models, and external services—never fabricating edges from folder co-location.
+  - Supports zoom/pan, fit-to-screen, search, category filters, external service toggle, upstream/downstream BFS highlighting, minimap, legend, and click-to-inspect side panel linking straight to File Explorer and Impact Analysis.
+- **File Explorer & Syntax Viewer**
+  - Expandable/collapsible folder tree with search, extension filter, and important-file indicators.
+  - Line-numbered `highlight.js` code viewer with click / Shift+Click line-range selection, copy path, copy snippet, jump-to-line deep linking, symbols/imports/dependents inspector, and **"Explain This File"** / line-range explanation.
+- **Code Flows**
+  - Automatically traces verified/inferred multi-file flows (Login, Registration, Frontend→Backend API, File Upload, Payment Webhook, Database Interaction) when detected in the repo.
+  - Interactive clickable step list (opens exact file & line) + theme-aware **Mermaid** flowchart diagram.
+- **Smart Code Search (`⌘K` / `Ctrl+K`)**
+  - Instant deterministic search across files, paths, symbols, API endpoints, imports, and code lines with scope, language, folder, extension, and symbol-type filters. No AI call required.
+- **Ask RepoLens (Repository-Aware Q&A)**
+  - Project-isolated lexical retrieval over indexed code chunks with conversation history, suggested questions, copy answers, and verified clickable source citations.
+  - Refuses to fabricate answers when evidence is missing (`"I couldn't verify this from the available repository content."`).
+  - Clearly distinguishes **Deterministic Static Retrieval** mode (when no AI key is configured) from LLM-synthesized responses.
+- **Project Setup Guide**
+  - Extracts runtimes, package managers, npm/pip/Maven scripts, Docker services, database migration steps, and **environment variable names only** (never exposing real secret values). Marks uncertain steps for manual verification.
+- **Impact Analysis**
+  - Reverse-dependency BFS showing direct imports, direct dependents, indirect dependents (inferred), associated tests, related API endpoints, interactive dependency graph, and an exportable **Change Inspection Checklist** (Markdown).
+- **Documentation & Knowledge**
+  - Indexes and searches repository Markdown docs safely (`react-markdown` without raw HTML injection).
+  - Flags **potentially outdated references** by comparing documented backtick file paths and `npm run <script>` commands against the actual repository index.
+  - Generates downloadable Markdown technical overview snapshots labeled with source revision.
 
-## RepoLens 2.0 highlights
+---
 
-- **AST parsing** for JS/TS (TypeScript Compiler API); structural parsers
-  for Python/Java with honest coverage labels. Exact symbol lines.
-- **Evidence-carrying dependencies**: verified / inferred / unresolved /
-  external, each with source line and resolution method. No keyword edges.
-- **Reconciling statistics** + analysis coverage panel; partial analysis
-  is labelled partial with reasons.
-- **Layered architecture graph** (modules/files/functions/API views,
-  pan/zoom/search/filter, node+edge evidence), evidence-based code flows.
-- **BM25 Ask** over symbol chunks with validated `file:line` citations.
-- **SQLite persistence** — projects survive restarts; delete from landing.
-- **Single-user local mode**: no login/multi-tenancy yet. Do not expose
-  publicly as multi-tenant. See docs/AUDIT.md, docs/ARCHITECTURE.md,
-  docs/CHANGELOG.md, docs/TEST_REPORT.md.
+## Project Directory Structure
 
-## Run it
+```text
+├── fixtures/
+│   └── taskpulse/                 # Real full-stack demo repository (React + Express + Prisma)
+├── prisma/
+│   ├── schema.prisma              # SQLite schema (Project, AnalysisRun, RepositoryFile, Symbol, Dependency, CodeChunk, CodeFlow, Conversation, Message, GeneratedDoc)
+│   └── seed.ts                    # Runs the real RepoLens analyzer against fixtures/taskpulse
+├── src/
+│   ├── app/
+│   │   ├── api/
+│   │   │   ├── ai/status/         # Server AI provider configuration status (never leaks keys)
+│   │   │   └── projects/          # CRUD, demo, github/zip import, status, reanalyze, architecture, files, explain, flows, search, impact, docs, conversations, ask
+│   │   ├── projects/[id]/         # Dynamic project dashboard route
+│   │   ├── globals.css            # Theme tokens (dark/light), highlight.js & React Flow styles
+│   │   ├── layout.tsx             # Root layout with ThemeProvider
+│   │   └── page.tsx               # Landing page (server component)
+│   ├── components/
+│   │   ├── dashboard/             # DashboardShell + 9 section views
+│   │   ├── BrandLogo.tsx
+│   │   ├── ErrorBanner.tsx
+│   │   ├── ImportSection.tsx
+│   │   ├── LandingClient.tsx
+│   │   ├── LandingGraphPreview.tsx
+│   │   ├── MarkdownRenderer.tsx
+│   │   ├── MermaidDiagram.tsx
+│   │   └── ThemeProvider.tsx
+│   └── lib/
+│       ├── ai/provider.ts         # Provider-independent AI client (OpenAI, Anthropic, Gemini, OpenAI-compatible)
+│       ├── analysis/
+│       │   ├── parsers/           # tsParser (real TS AST), pythonParser, javaParser, genericParser
+│       │   ├── architectureBuilder.ts
+│       │   ├── demoLoader.ts
+│       │   ├── dependencyResolver.ts
+│       │   ├── exclusions.ts
+│       │   ├── flowTracer.ts
+│       │   ├── frameworkDetector.ts
+│       │   ├── pipeline.ts        # 8-stage deterministic orchestrator
+│       │   └── setupAndDocs.ts
+│       ├── ingestion/
+│       │   ├── githubFetcher.ts   # SSRF-guarded GitHub REST + zipball downloader
+│       │   └── zipExtractor.ts    # Hardened ZIP extractor (traversal + zip-bomb defense)
+│       ├── apiHelpers.ts
+│       ├── db.ts
+│       ├── impact.ts
+│       ├── retrieval.ts
+│       ├── security.ts
+│       ├── types.ts
+│       └── utils.ts
+├── tests/
+│   ├── analysis.test.ts           # Unit tests: exclusions, TS/Python/Java parsers, API matching, outdated docs
+│   ├── integration.test.ts        # End-to-end tests: SQLite pipeline, isolation, redaction, impact, citations
+│   └── security.test.ts           # Unit tests: URL/SSRF validation, zip-slip blocking, secret redaction
+├── .env.example                   # Environment variable template (names only)
+├── next.config.ts
+├── package.json
+└── vitest.config.ts
+```
+
+---
+
+## Local Installation & Startup
+
+### Prerequisites
+
+- **Node.js** `>= 20`
+- **npm** `>= 10`
+
+### 1. Install Dependencies
 
 ```bash
 npm install
-npm start          # http://localhost:3000
-npm test           # 22 tests
-npm run benchmark  # measured analysis/search timings
 ```
 
-Requires Node >= 22 (built-in node:sqlite). Optional env: `GEMINI_API_KEY`
-(AI answers; without it deterministic evidence mode), `GITHUB_TOKEN`
-(raises GitHub rate limits), `REPOLENS_DATA_DIR`, limit overrides in
-`src/config.js`. Never commit a real `.env`.
-
-## Features
-
-- **Import**: public GitHub URL, ZIP upload (15MB, path-traversal protected),
-  or the included demo fixture analysed by the real engine.
-- **Overview**: language distribution, frameworks, dependencies, entry
-  points, important starting files, excluded-file report.
-- **Architecture graph**: zoom, search, type filter, click-for-detail;
-  verified vs inferred edges are always labelled.
-- **File Explorer**: search/filter, line numbers, imports, symbols,
-  Explain This File.
-- **Code Flows**: detected auth/API/database/upload/payment flows, with
-  inferred step ordering labelled as inferred.
-- **Smart Search**: file, symbol, endpoint and full-text search with line
-  numbers. No AI call needed.
-- **Ask RepoLens**: retrieval over the indexed repo with clickable
-  `file:line` citations; insufficient evidence is admitted, never invented.
-  Optional Gemini answers when `GEMINI_API_KEY` is set — grounded in the
-  same retrieved evidence.
-- **Setup Guide**: generated from `package.json` / `requirements.txt` /
-  `pom.xml`, `.env.example` variable *names* only, Docker detection.
-  Unverifiable steps are marked "manual verification".
-- **Impact Analysis**: direct imports/importers, transitive blast radius,
-  related tests/endpoints, generated change checklist.
-- **Documentation**: Markdown index, outdated-doc checks (documented paths
-  and `npm run` scripts compared with the actual repo), downloadable
-  generated Markdown.
-
-## How it works
-
-```
-Browser (public/)                Node server (src/app.js + TypeScript parser)
-  import form / dashboard  --->    POST /api/demo
-                                   POST /api/import/github   (GitHub API + raw files)
-                                   POST /api/import/zip      (src/zip.js, zlib)
-                                          |
-                                   src/analyzer.js  (static analysis engine)
-                                     - language / framework / entry detection
-                                     - symbol + import extraction (JS/TS/Py/Java)
-                                     - dependency graph (verified vs inferred)
-                                     - endpoints, flows, setup guide, impact
-                                     - retrieval + citations for Ask
-                                          |
-                                   src/ai.js (optional Gemini, env key only)
-```
-
-**Static analysis first, AI second.** Everything deterministic — the graph,
-search, setup guide, impact — comes from parsing the actual repository.
-AI only rephrases retrieved evidence; it never invents the graph.
-
-**Safety:** imported code is never executed, install scripts never run,
-`.env` values are never read, ZIP path traversal is rejected, and only
-`https://github.com/owner/repo` URLs are accepted (SSRF guard).
-
-## Project structure
-
-```
-repolens/
-├── server.js                  # entry point
-├── src/
-│   ├── app.js                 # HTTP server + API routes (Node built-ins)
-│   ├── analyzer.js            # static analysis engine (the core)
-│   ├── github.js              # public GitHub repo fetching + URL guard
-│   ├── zip.js                 # ZIP reader with traversal protection
-│   └── ai.js                  # optional Gemini layer
-├── public/                    # frontend (index.html, styles.css, app.js)
-├── demo/sample-repo/          # clinic-booking fixture, analysed for real
-├── tests/                     # node:test unit tests
-├── docs/
-│   ├── DEPLOYMENT.md
-│   └── INTERVIEW.md
-├── .env.example
-└── package.json               # no runtime dependencies
-```
-
-## Setup
-
-Requires Node.js 18+.
+### 2. Configure Environment Variables
 
 ```bash
-git clone <your-repo-url>
-cd repolens
-npm start          # http://localhost:3000
-npm test           # unit tests
+cp .env.example .env
 ```
 
-No `npm install` needed — there are zero runtime dependencies.
+The default `.env` requires only:
 
-## Environment variables
+```env
+DATABASE_URL="file:./dev.db"
+```
 
-See `.env.example`. All are optional:
+### 3. Initialize Database & Seed Demo Project
 
-| Variable | Purpose |
-|---|---|
-| `PORT` | Server port (default 3000) |
-| `GEMINI_API_KEY` | Enables Gemini answers grounded in retrieved evidence |
-| `GEMINI_MODEL` | Gemini model name (default `gemini-2.0-flash`) |
-| `GITHUB_TOKEN` | Raises GitHub API rate limits for public imports |
+```bash
+npm run db:generate
+npm run db:push
+npm run db:seed
+```
 
-Never commit a real `.env` file or paste keys into code/chat.
+*(Shortcut: `npm run setup` runs all three commands.)*
 
-## API
+### 4. Start Development Server
 
-| Method | Route | Purpose |
-|---|---|---|
-| GET | `/health` | Health + whether AI is configured |
-| POST | `/api/demo` | Analyse the included demo project |
-| POST | `/api/import/github` | `{ "url": "https://github.com/owner/repo" }` |
-| POST | `/api/import/zip` | Raw ZIP body, `x-filename` header |
-| GET | `/api/projects/:id/search?q=` | Smart search |
-| POST | `/api/projects/:id/ask` | `{ "question": "..." }` with citations |
-| GET | `/api/projects/:id/impact?path=` | Impact analysis + checklist |
-| GET | `/api/projects/:id/explain?path=` | Explain a file |
-| GET | `/api/projects/:id/docs` | Documentation + outdated checks |
-| GET | `/api/projects/:id/generated.md` | Download generated Markdown |
+```bash
+npm run dev
+```
 
-Projects are kept in memory for the MVP; restarting the server clears them.
+Open `http://localhost:3000`.
+
+### 5. Production Build & Start
+
+```bash
+npm run build
+npm run start
+```
+
+---
+
+## Database Schema & Migrations
+
+RepoLens uses **Prisma ORM** with **SQLite** (`prisma/schema.prisma`).
+
+- Apply schema locally: `npm run db:push`
+- Create/apply tracked migrations: `npm run db:migrate`
+- Regenerate Prisma client after schema changes: `npm run db:generate`
+
+For production multi-user deployments, swap the Prisma `datasource db` provider to `postgresql`, set `DATABASE_URL` to your Postgres connection string, and run `npx prisma migrate deploy`.
+
+---
+
+## AI Provider Configuration (Optional)
+
+RepoLens works without any AI API key: repository ingestion, static AST parsing, Overview, Architecture Map, File Explorer, Code Flows, Smart Search, Impact Analysis, Setup Guide, and Documentation checks all run deterministically.
+
+To enable natural-language synthesis in **Ask RepoLens** and **Explain This File**, configure one provider in `.env` (server-side only—never exposed to browser clients):
+
+- **OpenAI:** `OPENAI_API_KEY` (optional `OPENAI_MODEL`, `OPENAI_BASE_URL`)
+- **Anthropic:** `ANTHROPIC_API_KEY` (optional `ANTHROPIC_MODEL`)
+- **Google Gemini:** `GEMINI_API_KEY` (optional `GEMINI_MODEL`)
+- **OpenAI-Compatible (Ollama, Groq, OpenRouter, Together, vLLM):** set `AI_PROVIDER="compatible"`, `AI_BASE_URL`, `AI_API_KEY`, and `AI_MODEL`
+- **Higher GitHub Rate Limit (optional):** `GITHUB_TOKEN` (increases public REST quota from 60 to 5,000 req/hr)
+
+---
+
+## Supported Languages & Limitations
+
+| Language / Format | Depth | Notes |
+| --- | --- | --- |
+| TypeScript / JavaScript / JSX / TSX | **Deep AST** | Uses TypeScript Compiler API (`ts.createSourceFile`). Extracts imports, dynamic imports, CommonJS `require`, exports, functions, classes, methods, components, hooks, interfaces, types, enums, JSDoc, Express/Next.js routes, `fetch`/`axios` calls, Prisma models, and env vars. |
+| Python | **Structural** | Indentation-aware parser for imports, classes, functions/methods, docstrings, FastAPI/Flask route decorators, SQLAlchemy/Django model hints, and `os.getenv`/`os.environ`. |
+| Java | **Structural** | Extracts imports, classes/interfaces/enums/records, methods, Spring annotations (`@RestController`, `@RequestMapping`, `@GetMapping`/`@PostMapping`, `@Entity`), and `System.getenv`. |
+| Prisma / SQL / `.env*` / YAML / JSON | **Structured** | Schema models, DB providers, SQL tables, env variable names (values redacted for real `.env`), package manifests, and Docker Compose services. |
+| Go / Rust | **Basic** | Regex extraction for top-level functions and structs/traits/enums. |
+| Other text languages | **Metadata & Search** | Full text search and file viewing remain available; deeper AST parsing is flagged as unavailable. |
+
+### Known Limitations
+
+- **Private GitHub repositories:** GitHub OAuth is used for sign-in and project ownership, not as a repository-content token. Private sources remain ZIP-upload-only unless a separate repository-access permission flow is added.
+- **Static analysis boundary:** Dynamic dispatch, runtime reflection, string-computed imports, and external consumers cannot be resolved statically. Uncertain links are marked `inferred`.
+- **Per-user workspaces:** GitHub sign-in is required. New projects are owned by the signed-in user; project pages and project APIs enforce that ownership. Existing unowned development projects can be adopted only through the explicit initial-owner setting.
+- **Ingestion caps (configurable via env):** Default max 25 MB ZIP, 600 indexed source files, 300 KB per file, 40 MB uncompressed total.
+
+---
+
+## Security Controls
+
+- **Zero code execution:** Imported code and package scripts are never executed.
+- **SSRF protection:** Strict `https://github.com/<owner>/<repo>` validation; redirect host allowlist (`api.github.com`, `github.com`, `codeload.github.com`, `raw.githubusercontent.com`); embedded credentials rejected.
+- **ZIP extraction safety:** CRC32 verification, entry-count and uncompressed byte limits, path-traversal blocking using raw `unsafeOriginalName` entries.
+- **Secret redaction:** Real `.env*` files retain variable names only (`[REDACTED]`); key/cert files omit raw contents; common API key/token patterns are masked before storage.
+- **GitHub authentication:** Sign-in is required. Every project has an owning user, and project pages/APIs verify ownership before returning data.
+- **Project isolation:** All database queries, retrieval chunks, conversations, and citations are scoped to both the authenticated owner and `projectId`.
+- **Safe rendering:** Markdown uses `react-markdown` with `remark-gfm` and no raw HTML rendering; Mermaid uses `securityLevel: "strict"`.
+
+---
+
+## Testing
+
+```bash
+npm run typecheck   # TypeScript strict check
+npm run lint        # ESLint
+npm test            # Vitest unit & integration suites
+npm run build       # Production Next.js build
+```
+
+---
+
+## Authentication and AI setup
+
+### GitHub sign-in
+1. Create a GitHub OAuth App in GitHub Developer Settings.
+2. Set the local callback URL to `http://localhost:3000/api/auth/callback/github`. Use your deployed app's HTTPS URL for production.
+3. Copy its Client ID and Client Secret into `.env` as `AUTH_GITHUB_ID` and `AUTH_GITHUB_SECRET`.
+4. Generate an Auth.js secret with `npx auth secret` (or `openssl rand -base64 32`) and set it as `AUTH_SECRET`.
+5. Run `npx prisma db push && npx prisma generate`, then restart the server.
+
+Existing local projects created before GitHub sign-in have no owner. To preserve them on a trusted single-user development database, set `AUTH_INITIAL_OWNER_GITHUB_LOGIN` to that exact GitHub login before the first sign-in. The first matching login adopts only unowned, non-demo projects. Leave this variable unset on a fresh multi-user deployment.
+
+### Gemini API
+1. Create/copy a Gemini API key from [Google AI Studio](https://aistudio.google.com/app/apikey).
+2. Put it in the server-side `.env` as `GEMINI_API_KEY`; set `AI_PROVIDER=gemini` and optionally `GEMINI_MODEL=gemini-3.5-flash-lite`.
+3. Never use a `NEXT_PUBLIC_` prefix for the key, commit `.env`, or paste the key into chat or GitHub.
+4. Restart `npm run dev`. The dashboard should show `gemini` instead of `Static Mode` when the key is present. This status confirms configuration is present; a real Ask request confirms the provider accepts the key.
+
+### Environment template
+Copy `.env.example` to `.env` and fill in private values. Keep `.env` local and untracked.
 
 ## Deployment
 
-See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). Short version: deploy this
-single Node app on Render (or any Node host); optionally put a static
-landing page on Vercel pointing at it. Set env vars in the host dashboard.
-
-## Interview talk-track
-
-See [docs/INTERVIEW.md](docs/INTERVIEW.md).
-
-## Honest limitations
-
-- **Public repositories only.** Private repos need GitHub OAuth (future);
-  RepoLens never asks users to paste personal access tokens.
-- **Limits:** 400 files analysed, 200KB per file, ZIP up to 15MB.
-  Excluded/truncated files are reported in the Overview.
-- **Parsing depth:** deeper symbol/import extraction for JavaScript,
-  TypeScript, Python and Java; other languages get structural analysis.
-  Regex-based extraction can miss dynamic imports and unusual syntax —
-  uncertain relationships are labelled inferred.
-- **Code Flows** step order is inferred from component types and keyword
-  evidence, not a runtime trace.
-- **Ask without an AI key** is a deterministic evidence summary, not a
-  conversational model. With a Gemini key it is still restricted to
-  retrieved evidence with citations.
-- **In-memory storage:** projects do not persist across server restarts.
-  Production would move analysis results to Postgres.
-
-## Tests
-
-```bash
-npm test
-```
-
-11 unit tests (`node:test`) cover GitHub URL/SSRF validation, exclusion
-rules, `.env` protection, demo analysis through the real engine, search,
-impact blast radius, Ask citations + couldn't-verify fallback, flow
-detection, and ZIP parsing including path-traversal rejection.
-
-## License
-
-MIT
+1. Provision a Node.js `>= 20` host (Railway, Render, Fly.io, VPS, or Docker).
+2. Set `DATABASE_URL`, `AUTH_SECRET`, GitHub OAuth credentials, and any AI provider variables. Use PostgreSQL for multi-instance/serverless production since SQLite requires persistent local disk.
+3. Run `npm ci && npm run build`.
+4. Run `npx prisma db push` (or `npx prisma migrate deploy` for tracked migrations) and optionally `npm run db:seed`.
+5. Start with `npm run start`.

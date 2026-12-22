@@ -1,18 +1,59 @@
 {
   "name": "repolens",
-  "version": "2.0.0",
+  "version": "1.0.0",
+  "private": true,
   "description": "AI-powered codebase understanding and repository navigation platform",
-  "main": "server.js",
   "scripts": {
-    "start": "node server.js",
-    "test": "node --test \"tests/*.test.js\"",
-    "benchmark": "node scripts/benchmark.js"
+    "dev": "next dev --turbopack",
+    "build": "prisma generate && next build",
+    "start": "next start",
+    "lint": "next lint",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "db:generate": "prisma generate",
+    "db:push": "prisma db push",
+    "db:migrate": "prisma migrate dev",
+    "db:seed": "tsx prisma/seed.ts",
+    "setup": "prisma generate && prisma db push && tsx prisma/seed.ts",
+    "test:unit": "vitest run tests/analysis.test.ts tests/security.test.ts tests/provider.test.ts tests/retrieval.test.ts tests/authz.test.ts",
+    "test:integration": "vitest run tests/integration.test.ts"
   },
-  "engines": {
-    "node": ">=22"
-  },
-  "license": "MIT",
   "dependencies": {
-    "typescript": "5.9.3"
+    "@prisma/client": "6.19.3",
+    "@xyflow/react": "12.6.4",
+    "clsx": "2.1.1",
+    "highlight.js": "11.13.0",
+    "jszip": "3.10.2",
+    "lucide-react": "^0.511.0",
+    "mermaid": "^11.6.0",
+    "next": "15.5.31",
+    "next-auth": "^5.0.0-beta.32",
+    "react": "19.1.10",
+    "react-dom": "19.1.10",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "tailwind-merge": "3.7.3",
+    "typescript": "^5.8.3",
+    "zod": "^3.24.4"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.1.11",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "eslint": "^9.26.0",
+    "eslint-config-next": "15.5.31",
+    "prisma": "6.19.3",
+    "tailwindcss": "^4.1.11",
+    "tsx": "4.23.16",
+    "vitest": "^3.2.4"
+  },
+  "allowScripts": {
+    "@prisma/client@6.19.3": true,
+    "@prisma/engines@6.19.3": true,
+    "prisma@6.19.3": true,
+    "esbuild@0.28.2": true,
+    "fsevents@2.3.3": true
   }
 }

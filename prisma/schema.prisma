@@ -1,0 +1,255 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id          String   @id @default(cuid())
+  githubId    String   @unique
+  githubLogin String   @unique
+  name        String?
+  email       String?
+  image       String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  projects Project[]
+
+  @@index([githubLogin])
+}
+
+model Project {
+  id                  String   @id @default(cuid())
+  userId              String?
+  slug                String   @unique
+  name                String
+  sourceType          String   // GITHUB | ZIP | DEMO
+  repoUrl             String?
+  owner               String?
+  repoName            String?
+  defaultBranch       String   @default("main")
+  commitHash          String?
+  primaryLanguage     String?
+  description         String?
+  summary             String?
+  architectureSummary String?
+  totalFiles          Int      @default(0)
+  totalFolders        Int      @default(0)
+  totalLines          Int      @default(0)
+  excludedCount       Int      @default(0)
+  analysisStatus      String   @default("pending") // pending | running | completed | failed
+  errorMessage        String?
+  errorCode           String?
+  frameworksJson      String   @default("[]")
+  languagesJson       String   @default("[]")
+  entryPointsJson     String   @default("[]")
+  dependenciesJson    String   @default("[]")
+  configFilesJson     String   @default("[]")
+  testDirsJson        String   @default("[]")
+  docFilesJson        String   @default("[]")
+  excludedFilesJson   String   @default("[]")
+  setupGuideJson      String   @default("{}")
+  docIssuesJson       String   @default("[]")
+  metadataJson        String   @default("{}")
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+  lastAnalyzedAt      DateTime?
+
+  user          User?          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  analysisRuns  AnalysisRun[]
+  files         RepositoryFile[]
+  symbols       Symbol[]
+  dependencies  Dependency[]
+  chunks        CodeChunk[]
+  flows         CodeFlow[]
+  conversations Conversation[]
+  generatedDocs GeneratedDoc[]
+
+  @@index([userId, updatedAt])
+  @@index([sourceType])
+  @@index([analysisStatus])
+}
+
+model AnalysisRun {
+  id              String    @id @default(cuid())
+  projectId       String
+  revision        String?
+  status          String    @default("pending") // pending | running | completed | failed
+  stage           String    @default("queued")
+  stageIndex      Int       @default(0)
+  totalStages     Int       @default(8)
+  progressMessage String    @default("Queued for analysis")
+  statsJson       String    @default("{}")
+  errorMessage    String?
+  errorCode       String?
+  startedAt       DateTime  @default(now())
+  completedAt     DateTime?
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, startedAt])
+}
+
+model RepositoryFile {
+  id               String  @id @default(cuid())
+  projectId        String
+  path             String
+  name             String
+  folder           String
+  extension        String
+  language         String
+  size             Int
+  lineCount        Int     @default(0)
+  content          String  @default("")
+  isBinary         Boolean @default(false)
+  isSensitive      Boolean @default(false)
+  isImportant      Boolean @default(false)
+  category         String  @default("other") // entry | frontend | api | controller | service | model | database | config | middleware | util | test | docs | other
+  analysisStatus   String  @default("parsed") // parsed | basic | skipped | redacted | error
+  parseNotes       String?
+  importsJson      String  @default("[]")
+  exportsJson      String  @default("[]")
+  apiEndpointsJson String  @default("[]")
+  envVarsJson      String  @default("[]")
+
+  project      Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  symbols      Symbol[]
+  outgoingDeps Dependency[] @relation("OutgoingDeps")
+  incomingDeps Dependency[] @relation("IncomingDeps")
+  chunks       CodeChunk[]
+
+  @@unique([projectId, path])
+  @@index([projectId, language])
+  @@index([projectId, folder])
+  @@index([projectId, category])
+  @@index([projectId, isImportant])
+}
+
+model Symbol {
+  id         String  @id @default(cuid())
+  projectId  String
+  fileId     String
+  name       String
+  kind       String  // function | class | interface | type | method | component | hook | endpoint | model | const | enum
+  signature  String?
+  startLine  Int
+  endLine    Int
+  exported   Boolean @default(false)
+  parentName String?
+  docComment String?
+
+  project Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  file    RepositoryFile @relation(fields: [fileId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, name])
+  @@index([projectId, kind])
+  @@index([fileId])
+}
+
+model Dependency {
+  id              String  @id @default(cuid())
+  projectId       String
+  sourceFileId    String
+  sourcePath      String
+  targetFileId    String?
+  targetPath      String?
+  targetExternal  String?
+  kind            String  // import | api_call | db_model | external_service | test_for | config
+  evidence        String
+  line            Int?
+  confidence      String  @default("verified") // verified | inferred
+  symbolNamesJson String  @default("[]")
+
+  project    Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  sourceFile RepositoryFile  @relation("OutgoingDeps", fields: [sourceFileId], references: [id], onDelete: Cascade)
+  targetFile RepositoryFile? @relation("IncomingDeps", fields: [targetFileId], references: [id], onDelete: SetNull)
+
+  @@index([projectId, sourceFileId])
+  @@index([projectId, targetFileId])
+  @@index([projectId, kind])
+}
+
+model CodeChunk {
+  id         String  @id @default(cuid())
+  projectId  String
+  fileId     String
+  path       String
+  startLine  Int
+  endLine    Int
+  symbolName String?
+  chunkType  String  @default("block") // symbol | file_header | doc | config | route
+  content    String
+  keywords   String  @default("")
+
+  project Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  file    RepositoryFile @relation(fields: [fileId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@index([fileId])
+}
+
+model CodeFlow {
+  id             String @id @default(cuid())
+  projectId      String
+  slug           String
+  category       String // auth | api | database | upload | payment | feature | frontend_backend
+  title          String
+  description    String
+  entryFile      String
+  confidence     String @default("verified") // verified | inferred
+  stepsJson      String @default("[]")
+  mermaidDiagram String @default("")
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, slug])
+  @@index([projectId, category])
+}
+
+model Conversation {
+  id        String   @id @default(cuid())
+  projectId String
+  title     String   @default("New Conversation")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  project  Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  messages Message[]
+
+  @@index([projectId, updatedAt])
+}
+
+model Message {
+  id             String   @id @default(cuid())
+  conversationId String
+  projectId      String
+  role           String   // user | assistant
+  content        String
+  sourcesJson    String   @default("[]")
+  aiProvider     String?
+  isVerified     Boolean  @default(true)
+  createdAt      DateTime @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, createdAt])
+  @@index([projectId])
+}
+
+model GeneratedDoc {
+  id        String   @id @default(cuid())
+  projectId String
+  kind      String   // overview | architecture | api | setup | full
+  title     String
+  content   String
+  revision  String?
+  createdAt DateTime @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, kind])
+}
