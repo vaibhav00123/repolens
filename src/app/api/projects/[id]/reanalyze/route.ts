@@ -6,6 +6,7 @@ import { runAnalysisPipeline } from "@/lib/analysis/pipeline";
 import { claimProjectAnalysis } from "@/lib/analysis/runLock";
 import { errorToResponse } from "@/lib/apiHelpers";
 import { RepoLensError } from "@/lib/types";
+import { requireProjectAccess } from "@/lib/authz";
 
 export const maxDuration = 300;
 
