@@ -119,11 +119,14 @@ describe("GitHub repository archive download", () => {
 
     const pending = fetchPublicGitHubRepo(REPOSITORY_URL);
     await started;
-    await vi.advanceTimersByTimeAsync(45001);
-
-    await expect(pending).rejects.toMatchObject({
+    // Attach the rejection handler before advancing timers so the timeout
+    // rejection is never briefly unhandled.
+    const assertion = expect(pending).rejects.toMatchObject({
       detail: { code: "GITHUB_TIMEOUT" },
     });
+    await vi.advanceTimersByTimeAsync(45001);
+
+    await assertion;
     expect(cancelled).toBe(true);
   });
 

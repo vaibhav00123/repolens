@@ -86,6 +86,11 @@ async function readEntryWithinLimit(
       if (settled) return;
       settled = true;
       cleanup();
+      // Destroying a JSZip stream mid-decompression makes its internal
+      // worker push after EOF (uncaught). Pause instead and swallow any
+      // late stream error; no further chunks are retained.
+      stream.on("error", () => {});
+      stream.pause();
       resolve({ status: "too_large", observedBytes });
     };
 
@@ -104,9 +109,7 @@ async function readEntryWithinLimit(
         exceeded = true;
         observedBytes = totalBytes + chunk.length;
         chunks.length = 0;
-        // Stop decompression immediately. Resolve after the stream closes.
-        stream.pause();
-        stream.destroy();
+        finishTooLarge();
         return;
       }
 
