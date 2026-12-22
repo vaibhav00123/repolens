@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+export const maxDuration = 300;
+
 import crypto from "node:crypto";
 import { prisma } from "@/lib/db";
 import { extractZipSafely } from "@/lib/ingestion/zipExtractor";
