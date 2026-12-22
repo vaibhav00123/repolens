@@ -116,7 +116,7 @@ function buildEvidenceContext(chunks: RetrievedChunk[]): string {
       "[Source " + (index + 1) + "] File: " + chunk.filePath +
       " (lines " + evidence.startLine + "-" + evidence.endLine +
       (chunk.symbolName ? ", symbol: " + chunk.symbolName : "") + ")";
-    sections.push(label + "\n<source>\n" + evidence.content + "\n</source>");
+    sections.push(label + "\nContent (JSON string): " + JSON.stringify(evidence.content));
   }
   return sections.length > 0
     ? sections.join("\n\n")
