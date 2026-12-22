@@ -1,6 +1,9 @@
 import JSZip from "jszip";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchPublicGitHubRepo } from "@/lib/ingestion/githubFetcher";
+import {
+  fetchPublicGitHubRepo,
+  GITHUB_ARCHIVE_TIMEOUT_MS,
+} from "@/lib/ingestion/githubFetcher";
 import { LIMITS } from "@/lib/security";
 
 const REPOSITORY_URL = "https://github.com/example/repo";
@@ -131,7 +134,9 @@ describe("GitHub repository archive download", () => {
     const assertion = expect(pending).rejects.toMatchObject({
       detail: { code: "GITHUB_TIMEOUT" },
     });
-    await vi.advanceTimersByTimeAsync(45001);
+    // Advance past the archive download deadline (raised to 120s with the
+    // 100 MB import limit); hard-coding the old 45s here made this test hang.
+    await vi.advanceTimersByTimeAsync(GITHUB_ARCHIVE_TIMEOUT_MS + 1);
 
     await assertion;
     expect(cancelled).toBe(true);

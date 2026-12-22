@@ -2,6 +2,9 @@ import { isAllowedGitHubHost, LIMITS, validateGitHubUrl } from "../security";
 import { RepoLensError, type ExcludedFileEntry, type RawRepoFile } from "../types";
 import { extractZipSafely } from "./zipExtractor";
 
+/** Deadline for downloading a repository archive, body included. */
+export const GITHUB_ARCHIVE_TIMEOUT_MS = 120_000;
+
 export interface GitHubFetchResult {
   owner: string;
   repo: string;
@@ -392,7 +395,7 @@ export async function fetchPublicGitHubRepo(rawUrl: string): Promise<GitHubFetch
   // 3. Download repository archive (zipball). The timeout remains active while
   // the response body is streamed, not merely until the response headers arrive.
   const zipUrl = "https://api.github.com/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repo) + "/zipball/" + encodeURIComponent(defaultBranch);
-  const zipFetch = await fetchWithHostGuard(zipUrl, headers, 120000);
+  const zipFetch = await fetchWithHostGuard(zipUrl, headers, GITHUB_ARCHIVE_TIMEOUT_MS);
   let buffer: Buffer;
   try {
     handleGitHubStatus(zipFetch.response, owner, repo);

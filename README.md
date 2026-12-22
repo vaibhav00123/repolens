@@ -221,9 +221,14 @@ To enable natural-language synthesis in **Ask RepoLens** and **Explain This File
 ```bash
 npm run typecheck   # TypeScript strict check
 npm run lint        # ESLint
-npm test            # Vitest unit & integration suites
+npm test            # Vitest suites (runs prisma generate first via pretest)
 npm run build       # Production Next.js build
 ```
+
+Integration tests write real rows, so they run only when `TEST_DATABASE_URL`
+points at a throwaway database (for example a Neon dev branch with the schema
+pushed via `npx prisma db push`). Without it they are skipped — they never
+write to `DATABASE_URL`, which on a deployed setup is production.
 
 ---
 
@@ -252,4 +257,4 @@ Copy `.env.example` to `.env` and fill in private values. Keep `.env` local and 
 
 Production runs on **Vercel + Neon PostgreSQL**. The step-by-step walkthrough — Neon project, Vercel import, every environment variable, the production GitHub OAuth callback, and the one-time `prisma db push` — is in [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
 
-Note: `npm test` includes integration tests that write to the database in `DATABASE_URL`, so point local tests at a Neon **dev branch**, never at production.
+Note: integration tests write real rows and run only against `TEST_DATABASE_URL` (a Neon **dev branch**, never production); without it they are skipped.

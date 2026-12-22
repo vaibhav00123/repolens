@@ -13,7 +13,14 @@ import { claimProjectAnalysis } from "@/lib/analysis/runLock";
 let demoProjectId = "";
 let isolatedProjectId = "";
 
+// These tests write real rows, so they only run against a throwaway
+// database named by TEST_DATABASE_URL (see tests/setup.ts). Without it the
+// suite is skipped instead of writing to DATABASE_URL, which on a deployed
+// setup is production.
+const hasTestDatabase = Boolean(process.env.TEST_DATABASE_URL);
+
 beforeAll(async () => {
+  if (!hasTestDatabase) return;
   demoProjectId = await ensureDemoProject(false);
 
   // Create a second isolated project via real ZIP extraction + pipeline
@@ -74,7 +81,9 @@ afterAll(async () => {
   await prisma.$disconnect();
 });
 
-describe("End-to-End Integration (SQLite Persistence + Analysis + Retrieval + Isolation)", () => {
+describe.skipIf(!hasTestDatabase)(
+  "End-to-End Integration (PostgreSQL Persistence + Analysis + Retrieval + Isolation)",
+  () => {
   it("analyzes TaskPulse fixture into persistent DB with verified flows and doc issue detection", async () => {
     const project = await prisma.project.findUnique({
       where: { id: demoProjectId },
@@ -110,7 +119,7 @@ describe("End-to-End Integration (SQLite Persistence + Analysis + Retrieval + Is
     const ownHit = await retrieveRelevantChunks(isolatedProjectId, "computeQuantumFlux", 5);
     expect(ownHit.some((c) => c.filePath === "src/quantum.ts")).toBe(true);
 
-    // Ensure .env secret value is NOT stored anywhere in SQLite
+    // Ensure .env secret value is NOT stored anywhere in the database
     const envFile = await prisma.repositoryFile.findUnique({
       where: { projectId_path: { projectId: isolatedProjectId, path: ".env" } },
     });
