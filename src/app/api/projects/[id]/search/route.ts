@@ -10,6 +10,8 @@ export async function GET(
 ) {
   try {
     const { id } = await context.params;
+    const access = await requireProjectAccess(id);
+    if (!access.ok) return access.response;
     const params = new URL(req.url).searchParams;
     const q = (params.get("q") ?? "").trim();
     const qLower = q.toLowerCase();
