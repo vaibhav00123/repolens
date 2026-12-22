@@ -32,6 +32,21 @@ describe("Retrieved evidence ranges and AI citation parsing", () => {
     });
   });
 
+
+  it("does not expose chunk content beyond its declared end line", () => {
+    const chunk = makeChunk({
+      startLine: 30,
+      endLine: 31,
+      content: "first line\\nsecond line\\nundeclared third line",
+    });
+
+    expect(getChunkEvidenceExcerpt(chunk)).toEqual({
+      content: "first line\\nsecond line",
+      startLine: 30,
+      endLine: 31,
+    });
+  });
+
   it("excludes a partially truncated final line from the evidence range", () => {
     const chunk = makeChunk({
       startLine: 20,
