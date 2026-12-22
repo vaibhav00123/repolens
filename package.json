@@ -15,7 +15,9 @@
     "db:push": "prisma db push",
     "db:migrate": "prisma migrate dev",
     "db:seed": "tsx prisma/seed.ts",
-    "setup": "prisma generate && prisma db push && tsx prisma/seed.ts"
+    "setup": "prisma generate && prisma db push && tsx prisma/seed.ts",
+    "test:unit": "vitest run tests/analysis.test.ts tests/security.test.ts tests/provider.test.ts tests/retrieval.test.ts",
+    "test:integration": "vitest run tests/integration.test.ts"
   },
   "dependencies": {
     "@prisma/client": "6.19.3",
