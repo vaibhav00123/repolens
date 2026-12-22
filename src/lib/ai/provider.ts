@@ -167,7 +167,7 @@ export function parseCitationsFromText(
     const chosen = candidates.find((chunk) => {
       const evidence = getChunkEvidenceExcerpt(chunk);
       if (!evidence) return false;
-      if (requestedStart === undefined || requestedEnd === undefined) return true;
+      if (requestedStart === undefined || requestedEnd === undefined) return false;
       return (
         Number.isSafeInteger(requestedStart) &&
         Number.isSafeInteger(requestedEnd) &&
