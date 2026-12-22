@@ -135,6 +135,8 @@ describe("AI provider request reliability", () => {
       language: "TypeScript",
       category: "service",
       content: "export function authenticate() {\n  return true;\n}",
+      startLine: 1,
+      endLine: 2,
       symbols: [{
         name: "authenticate",
         kind: "function",
