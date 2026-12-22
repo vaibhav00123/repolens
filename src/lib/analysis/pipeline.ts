@@ -343,6 +343,9 @@ export async function runAnalysisPipeline(input: RunPipelineInput): Promise<void
           path: f.path,
           name: f.name,
           category: f.category,
+          language: f.language,
+          content: f.content,
+          imports: parsed.imports,
           symbols: parsed.symbols,
           apiEndpoints: parsed.apiEndpoints,
         };
