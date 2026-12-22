@@ -11,6 +11,8 @@ export async function GET(
 ) {
   try {
     const { id } = await context.params;
+    const access = await requireProjectAccess(id);
+    if (!access.ok) return access.response;
     const url = new URL(req.url);
     const includeExternal = url.searchParams.get("external") !== "false";
 
