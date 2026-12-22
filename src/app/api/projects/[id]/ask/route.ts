@@ -88,7 +88,7 @@ export async function POST(
     });
 
     // Verify all citations against real indexed files/lines in SQLite
-    const verifiedSources = await verifyCitations(id, answer.rawCitations);
+    const verifiedSources = await verifyCitations(id, answer.rawCitations, chunks);
 
     const assistantMsg = await prisma.message.create({
       data: {
@@ -98,7 +98,7 @@ export async function POST(
         content: answer.content,
         sourcesJson: JSON.stringify(verifiedSources),
         aiProvider: answer.providerUsed,
-        isVerified: chunks.length > 0,
+        isVerified: verifiedSources.length > 0,
       },
     });
 
