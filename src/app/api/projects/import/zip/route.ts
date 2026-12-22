@@ -1,6 +1,4 @@
 import { NextResponse } from "next/server";
-export const maxDuration = 300;
-
 import crypto from "node:crypto";
 import { prisma } from "@/lib/db";
 import { extractZipSafely } from "@/lib/ingestion/zipExtractor";
@@ -9,6 +7,8 @@ import { errorToResponse } from "@/lib/apiHelpers";
 import { LIMITS } from "@/lib/security";
 import { RepoLensError } from "@/lib/types";
 import { slugify } from "@/lib/utils";
+
+export const maxDuration = 300;
 
 export async function POST(req: Request) {
   try {
