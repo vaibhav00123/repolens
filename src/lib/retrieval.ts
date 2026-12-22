@@ -139,23 +139,35 @@ export function getChunkEvidenceExcerpt(
   chunk: RetrievedChunk,
   maxChars = 1800
 ): { content: string; startLine: number; endLine: number } | null {
+  if (
+    !Number.isSafeInteger(chunk.startLine) ||
+    !Number.isSafeInteger(chunk.endLine) ||
+    chunk.startLine < 1 ||
+    chunk.endLine < chunk.startLine ||
+    maxChars < 1
+  ) {
+    return null;
+  }
+
   let excerpt = chunk.content;
   if (excerpt.length > maxChars) {
     const bounded = excerpt.slice(0, maxChars);
-    const lastNewline = bounded.lastIndexOf("\n");
+    const lastNewline = bounded.lastIndexOf("\\n");
     if (lastNewline < 0) return null;
     excerpt = bounded.slice(0, lastNewline);
   }
 
-  if (!excerpt) return null;
-  const visibleLineCount = excerpt.split(/\r?\n/).length;
-  const endLine = Math.min(chunk.endLine, chunk.startLine + visibleLineCount - 1);
-  if (endLine < chunk.startLine) return null;
+  const declaredLineCount = chunk.endLine - chunk.startLine + 1;
+  const excerptLines = excerpt.split(/\\r?\\n/).slice(0, declaredLineCount);
+  if (excerptLines.length === 0) return null;
+
+  const content = excerptLines.join("\\n");
+  if (!content) return null;
 
   return {
-    content: excerpt,
+    content,
     startLine: chunk.startLine,
-    endLine,
+    endLine: chunk.startLine + excerptLines.length - 1,
   };
 }
 
