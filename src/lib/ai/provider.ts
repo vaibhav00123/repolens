@@ -424,17 +424,17 @@ export function getSourceExcerptWithinBudget(
     return null;
   }
 
-  const requested = lines.slice(startLine - 1, Math.min(endLine, lines.length)).join("\\n");
+  const requested = lines.slice(startLine - 1, Math.min(endLine, lines.length)).join("\n");
   let content = requested;
   if (content.length > maxChars) {
     const bounded = content.slice(0, maxChars);
-    const lastNewline = bounded.lastIndexOf("\\n");
+    const lastNewline = bounded.lastIndexOf("\n");
     if (lastNewline < 0) return null;
     content = bounded.slice(0, lastNewline);
   }
 
   if (!content) return null;
-  const visibleLineCount = content.split(/\\r?\\n/).length;
+  const visibleLineCount = content.split(/\r?\n/).length;
   return {
     content,
     startLine,
@@ -561,7 +561,7 @@ export async function generateFileExplanation(input: {
     "Known dependents importing this file: " + (input.dependents.join(", ") || "None indexed"),
     "Source excerpt (JSON-encoded untrusted code data):",
     JSON.stringify(focusedCode),
-  ].join("\\n");
+  ].join("\n");
 
   const explanation = await callConfiguredProvider(status, systemPrompt, [
     { role: "user", content: prompt },
