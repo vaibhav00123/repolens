@@ -712,6 +712,72 @@ describe("Function-level code flow tracing", () => {
       "loginService",
     ]);
   });
+
+  it("labels frontend application entry points as client-side in API flows", () => {
+    const files = [
+      {
+        path: "frontend/app.js",
+        name: "app.js",
+        category: "entry" as const,
+        language: "JavaScript",
+        content: [
+          "export function sendChat() {",
+          '  return fetch("/health");',
+          "}",
+        ].join("\n"),
+        imports: [],
+        symbols: [{
+          name: "sendChat",
+          kind: "function" as const,
+          startLine: 1,
+          endLine: 3,
+          exported: true,
+        }],
+        apiEndpoints: [],
+      },
+      {
+        path: "backend/routes/health.js",
+        name: "health.js",
+        category: "api" as const,
+        language: "JavaScript",
+        content: "export function healthHandler() { return { ok: true }; }",
+        imports: [],
+        symbols: [{
+          name: "healthHandler",
+          kind: "function" as const,
+          startLine: 1,
+          endLine: 1,
+          exported: true,
+        }],
+        apiEndpoints: [],
+      },
+    ];
+
+    const dependency = {
+      sourcePath: "frontend/app.js",
+      targetPath: "backend/routes/health.js",
+      targetExternal: null,
+      kind: "api_call" as const,
+      evidence: "GET /health",
+      line: 2,
+      confidence: "verified" as const,
+      symbolNames: ["healthHandler"],
+    };
+    const routes = [{
+      method: "GET",
+      fullPath: "/health",
+      filePath: "backend/routes/health.js",
+      handler: "healthHandler",
+      line: 1,
+    }];
+
+    const flows = detectCodeFlows(files, [dependency], routes);
+    expect(flows).toHaveLength(1);
+    expect(flows[0].steps.map((step) => step.role)).toEqual([
+      "UI / Client Entry",
+      "API Route",
+    ]);
+  });
 });
 
 
