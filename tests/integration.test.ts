@@ -8,6 +8,7 @@ import { runAnalysisPipeline } from "@/lib/analysis/pipeline";
 import { retrieveRelevantChunks, verifyCitations } from "@/lib/retrieval";
 import { computeFileImpact } from "@/lib/impact";
 import { generateRepoAnswer } from "@/lib/ai/provider";
+import { claimProjectAnalysis } from "@/lib/analysis/runLock";
 
 let demoProjectId = "";
 let isolatedProjectId = "";
@@ -173,4 +174,87 @@ describe("End-to-End Integration (SQLite Persistence + Analysis + Retrieval + Is
     });
     expect(noEvidenceAnswer.content).toContain("I couldn't verify this from the available repository content.");
   });
+
+  it("allows only one concurrent analysis claim for a project", async () => {
+    const project = await prisma.project.create({
+      data: {
+        slug: `test-analysis-lock-${crypto.randomBytes(3).toString("hex")}`,
+        name: "Analysis Lock Test",
+        sourceType: "ZIP",
+        defaultBranch: "upload",
+        analysisStatus: "completed",
+      },
+    });
+
+    try {
+      const results = await Promise.all([
+        claimProjectAnalysis(project.id),
+        claimProjectAnalysis(project.id),
+      ]);
+      expect(results.filter(Boolean)).toHaveLength(1);
+
+      const locked = await prisma.project.findUnique({ where: { id: project.id } });
+      expect(locked?.analysisStatus).toBe("running");
+    } finally {
+      await prisma.project.delete({ where: { id: project.id } });
+    }
+  });
+
+  it("preserves the previous indexed snapshot when new snapshot persistence fails", async () => {
+    const project = await prisma.project.create({
+      data: {
+        slug: `test-analysis-rollback-${crypto.randomBytes(3).toString("hex")}`,
+        name: "Analysis Rollback Test",
+        sourceType: "ZIP",
+        defaultBranch: "upload",
+        analysisStatus: "completed",
+      },
+    });
+
+    try {
+      await prisma.repositoryFile.create({
+        data: {
+          projectId: project.id,
+          path: "previous.ts",
+          name: "previous.ts",
+          folder: "/",
+          extension: ".ts",
+          language: "TypeScript",
+          size: 24,
+          lineCount: 1,
+          content: "export const previous = true;",
+        },
+      });
+      const run = await prisma.analysisRun.create({
+        data: {
+          projectId: project.id,
+          status: "running",
+          stage: "received",
+          stageIndex: 1,
+          totalStages: 8,
+        },
+      });
+
+      const duplicateContent = Buffer.from("export const replacement = true;\\n");
+      await expect(runAnalysisPipeline({
+        projectId: project.id,
+        projectName: project.name,
+        runId: run.id,
+        rawFiles: [
+          { path: "duplicate.ts", content: duplicateContent, size: duplicateContent.length },
+          { path: "duplicate.ts", content: duplicateContent, size: duplicateContent.length },
+        ],
+      })).rejects.toThrow();
+
+      const preserved = await prisma.repositoryFile.findUnique({
+        where: { projectId_path: { projectId: project.id, path: "previous.ts" } },
+      });
+      expect(preserved?.content).toBe("export const previous = true;");
+      expect(await prisma.repositoryFile.count({ where: { projectId: project.id } })).toBe(1);
+      expect((await prisma.project.findUnique({ where: { id: project.id } }))?.analysisStatus).toBe("failed");
+    } finally {
+      await prisma.project.delete({ where: { id: project.id } });
+    }
+  });
+
 });
