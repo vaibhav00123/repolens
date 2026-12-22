@@ -1,6 +1,4 @@
 import { NextResponse } from "next/server";
-export const maxDuration = 300;
-
 import { z } from "zod";
 import crypto from "node:crypto";
 import { prisma } from "@/lib/db";
@@ -9,6 +7,8 @@ import { fetchPublicGitHubRepo } from "@/lib/ingestion/githubFetcher";
 import { runAnalysisPipeline } from "@/lib/analysis/pipeline";
 import { errorToResponse } from "@/lib/apiHelpers";
 import { slugify } from "@/lib/utils";
+
+export const maxDuration = 300;
 
 const bodySchema = z.object({
   url: z.string().min(1),
