@@ -8,6 +8,8 @@ export async function GET(
 ) {
   try {
     const { id } = await context.params;
+    const access = await requireProjectAccess(id);
+    if (!access.ok) return access.response;
     const files = await prisma.repositoryFile.findMany({
       where: { projectId: id },
       orderBy: { path: "asc" },
