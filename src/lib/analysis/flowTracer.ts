@@ -469,7 +469,8 @@ export function detectCodeFlows(
 
   // For backend-only repositories, start from route handlers with downstream function calls.
   for (const route of serverRoutes) {
-    if (flows.length >= 12 || !route.handler) break;
+    if (flows.length >= 12) break;
+    if (!route.handler) continue;
     const file = fileMap.get(route.filePath);
     if (!file) continue;
     const handler = findSymbol(file, route.handler);
