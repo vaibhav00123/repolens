@@ -1,4 +1,5 @@
-import type { ConfidenceLevel, FileCategory, FlowStep } from "../types";
+import ts from "typescript";
+import type { ApiEndpointRef, ConfidenceLevel, FileCategory, FlowStep, ImportRef, ParsedSymbol } from "../types";
 import type { ResolvedDependency } from "./dependencyResolver";
 
 export interface DetectedFlow {
@@ -16,8 +17,34 @@ interface FlowFileInfo {
   path: string;
   name: string;
   category: FileCategory;
-  symbols: Array<{ name: string; kind: string; startLine: number }>;
-  apiEndpoints: Array<{ method: string; path: string; handler?: string; line: number; kind: string }>;
+  language: string;
+  content: string;
+  imports: ImportRef[];
+  symbols: ParsedSymbol[];
+  apiEndpoints: ApiEndpointRef[];
+}
+
+interface CallSite {
+  caller: ParsedSymbol;
+  callee: string;
+  receiver?: string;
+  line: number;
+  construct: boolean;
+}
+
+interface FlowNode {
+  id: string;
+  file: FlowFileInfo;
+  symbol: ParsedSymbol;
+}
+
+interface FlowEdge {
+  from: string;
+  to: string;
+  confidence: ConfidenceLevel;
+  evidence: string;
+  kind: "call" | "api_call";
+  line: number;
 }
 
 const ROLE_LABEL: Record<string, string> = {
@@ -32,333 +59,430 @@ const ROLE_LABEL: Record<string, string> = {
   config: "Config",
   util: "Utility",
   other: "Module",
+  test: "Test",
+  docs: "Documentation",
 };
+const CALLABLE = new Set(["function", "method", "component", "hook", "endpoint"]);
+const CONTROL_WORDS = new Set(["if", "for", "while", "switch", "catch", "return", "new", "super", "this", "def", "class", "with", "assert", "raise", "except", "try"]);
 
-function sanitizeMermaidLabel(text: string): string {
-  return text.replace(/["<>[\]{}|`]/g, "'").replace(/\n/g, " ").slice(0, 60);
+function symbolId(file: FlowFileInfo, symbol: ParsedSymbol): string {
+  return `${file.path}::${symbol.name}@${symbol.startLine}`;
 }
 
-function buildMermaidSequence(steps: FlowStep[]): string {
-  if (steps.length === 0) return "";
+function findCaller(file: FlowFileInfo, line: number): ParsedSymbol | undefined {
+  return file.symbols
+    .filter((s) => CALLABLE.has(s.kind) && line >= s.startLine && line <= s.endLine)
+    .sort((a, b) => (a.endLine - a.startLine) - (b.endLine - b.startLine) || b.startLine - a.startLine)[0];
+}
+
+function findSymbol(file: FlowFileInfo, name: string, construct = false, parentName?: string): ParsedSymbol | undefined {
+  const candidates = file.symbols.filter((s) =>
+    s.name === name && (construct ? s.kind === "class" : CALLABLE.has(s.kind))
+  );
+  if (parentName) {
+    const scoped = candidates.filter((s) => s.parentName === parentName);
+    if (scoped.length === 1) return scoped[0];
+    if (scoped.length > 1) return undefined;
+  }
+  return candidates.length === 1 ? candidates[0] : undefined;
+}
+
+function collectTypeScriptCalls(file: FlowFileInfo): CallSite[] {
+  const kind = /\.tsx$/.test(file.path) ? ts.ScriptKind.TSX
+    : /\.jsx$/.test(file.path) ? ts.ScriptKind.JSX
+    : /\.(js|mjs|cjs)$/.test(file.path) ? ts.ScriptKind.JS : ts.ScriptKind.TS;
+  const source = ts.createSourceFile(file.path, file.content, ts.ScriptTarget.Latest, true, kind);
+  const calls: CallSite[] = [];
+
+  function add(expression: ts.Expression, line: number, construct: boolean) {
+    let callee: string | undefined;
+    let receiver: string | undefined;
+    if (ts.isIdentifier(expression)) callee = expression.text;
+    else if (ts.isPropertyAccessExpression(expression)) {
+      callee = expression.name.text;
+      receiver = expression.expression.getText(source);
+    }
+    if (!callee || CONTROL_WORDS.has(callee)) return;
+    const caller = findCaller(file, line);
+    if (caller) calls.push({ caller, callee, receiver, line, construct });
+  }
+
+  function visit(node: ts.Node) {
+    if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+      const line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
+      add(node.expression, line, ts.isNewExpression(node));
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  return calls;
+}
+
+function maskNonCode(source: string, language: string): string {
+  const chars = source.split("");
+  const python = language === "Python";
+  let state = "code";
+  let escaped = false;
+  for (let i = 0; i < chars.length; i++) {
+    const c = chars[i], n = chars[i + 1], third = chars[i + 2];
+    if (state === "line") {
+      if (c === "\n") state = "code";
+      else chars[i] = " ";
+      continue;
+    }
+    if (state === "block") {
+      if (c === "*" && n === "/") { chars[i] = " "; chars[i + 1] = " "; i++; state = "code"; }
+      else if (c !== "\n") chars[i] = " ";
+      continue;
+    }
+    if (state === "single" || state === "double") {
+      if (c !== "\n") chars[i] = " ";
+      if (escaped) escaped = false;
+      else if (c === "\\") escaped = true;
+      else if ((state === "single" && c === "'") || (state === "double" && c === '"')) state = "code";
+      continue;
+    }
+    if (state === "tripleSingle" || state === "tripleDouble" || state === "textBlock") {
+      const q = state === "tripleSingle" ? "'" : '"';
+      if (c === q && n === q && third === q) {
+        chars[i] = " "; chars[i + 1] = " "; chars[i + 2] = " "; i += 2; state = "code";
+      } else if (c !== "\n") chars[i] = " ";
+      continue;
+    }
+    if (python && c === "#") { chars[i] = " "; state = "line"; continue; }
+    if (!python && c === "/" && n === "/") { chars[i] = " "; chars[i + 1] = " "; i++; state = "line"; continue; }
+    if (!python && c === "/" && n === "*") { chars[i] = " "; chars[i + 1] = " "; i++; state = "block"; continue; }
+    if (c === '"' && n === '"' && third === '"') {
+      chars[i] = " "; chars[i + 1] = " "; chars[i + 2] = " "; i += 2; state = python ? "tripleDouble" : "textBlock"; continue;
+    }
+    if (python && c === "'" && n === "'" && third === "'") {
+      chars[i] = " "; chars[i + 1] = " "; chars[i + 2] = " "; i += 2; state = "tripleSingle"; continue;
+    }
+    if (c === "'") { chars[i] = " "; state = "single"; continue; }
+    if (c === '"') { chars[i] = " "; state = "double"; }
+  }
+  return chars.join("");
+}
+
+function collectPythonJavaCalls(file: FlowFileInfo): CallSite[] {
+  const lines = maskNonCode(file.content, file.language).split(/\r?\n/);
+  const calls: CallSite[] = [];
+  const pattern = /\b(?:(?<receiver>[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*\.\s*)?(?<callee>[A-Za-z_$][\w$]*)\s*\(/g;
+
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index], lineNumber = index + 1;
+    pattern.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(line)) !== null) {
+      const callee = match.groups?.callee;
+      if (!callee || CONTROL_WORDS.has(callee)) continue;
+      const caller = findCaller(file, lineNumber);
+      if (!caller || caller.startLine === lineNumber) continue;
+      calls.push({
+        caller, callee,
+        receiver: match.groups?.receiver?.replace(/\s+/g, ""),
+        line: lineNumber,
+        construct: /\bnew\s*$/.test(line.slice(0, match.index)),
+      });
+    }
+  }
+  return calls;
+}
+
+function collectCalls(file: FlowFileInfo): CallSite[] {
+  if (!file.content) return [];
+  if (file.language === "TypeScript" || file.language === "JavaScript") return collectTypeScriptCalls(file);
+  if (file.language === "Python" || file.language === "Java") return collectPythonJavaCalls(file);
+  return [];
+}
+
+function resolveImportedCall(
+  source: FlowFileInfo,
+  call: CallSite,
+  files: Map<string, FlowFileInfo>
+): { file: FlowFileInfo; symbol: ParsedSymbol } | undefined {
+  for (const imp of source.imports) {
+    if (!imp.resolvedPath) continue;
+    const targetFile = files.get(imp.resolvedPath);
+    if (!targetFile) continue;
+    const names = imp.names ?? [];
+    const locals = imp.localNames?.length ? imp.localNames : names;
+
+    for (let i = 0; i < locals.length; i++) {
+      const local = locals[i].replace(/^\*\s+as\s+/, "");
+      const imported = names[i]?.replace(/^\*\s+as\s+/, "");
+      if (!local) continue;
+
+      if (!call.receiver && call.callee === local) {
+        const symbol = findSymbol(targetFile, imported || local, call.construct) || findSymbol(targetFile, local, call.construct);
+        if (symbol) return { file: targetFile, symbol };
+      }
+
+      if (call.receiver?.split(".")[0] === local && !call.construct) {
+        const parts = call.receiver.split(".");
+        if (!imported || imported === local) {
+          const parent = parts.length > 1 ? parts[parts.length - 1] : undefined;
+          const symbol = findSymbol(targetFile, call.callee, false, parent) || findSymbol(targetFile, call.callee);
+          if (symbol) return { file: targetFile, symbol };
+        } else {
+          const method = findSymbol(targetFile, call.callee, false, imported);
+          if (method) return { file: targetFile, symbol: method };
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+function resolveCall(
+  source: FlowFileInfo,
+  call: CallSite,
+  files: Map<string, FlowFileInfo>
+): { file: FlowFileInfo; symbol: ParsedSymbol } | undefined {
+  const imported = resolveImportedCall(source, call, files);
+  if (imported) return imported;
+
+  if (call.receiver) {
+    const receiver = call.receiver.split(".").pop() ?? call.receiver;
+    const parent = receiver === "this" || receiver === "self" ? call.caller.parentName : receiver;
+    if (parent) {
+      const method = findSymbol(source, call.callee, call.construct, parent);
+      if (method) return { file: source, symbol: method };
+    }
+  }
+  const local = findSymbol(source, call.callee, call.construct) ||
+    (call.caller.parentName ? findSymbol(source, call.callee, false, call.caller.parentName) : undefined);
+  return local ? { file: source, symbol: local } : undefined;
+}
+
+function slugify(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64) || "code-flow";
+}
+
+function flowCategory(value: string): string {
+  if (/auth|login|signin|signup|register|token/i.test(value)) return "auth";
+  if (/upload|attach|file/i.test(value)) return "upload";
+  if (/payment|billing|stripe|checkout|webhook/i.test(value)) return "payment";
+  if (/api|route|request/i.test(value)) return "api";
+  return "frontend_backend";
+}
+
+function flowTitle(category: string, method: string, path: string): string {
+  if (category === "auth") return `Authentication Flow: ${method} ${path}`;
+  if (category === "upload") return "File Upload Flow";
+  if (category === "payment") return "Payment / Billing Flow";
+  return `API Flow: ${method} ${path}`;
+}
+
+function mermaid(steps: FlowStep[]): string {
   const lines = ["flowchart TD"];
-  steps.forEach((step, idx) => {
-    const id = `S${idx}`;
-    const label = sanitizeMermaidLabel(`${step.label}\\n${step.filePath.split("/").pop() ?? step.filePath}`);
+  steps.forEach((step, i) => {
+    const id = `S${i}`;
+    const label = `${step.label}\\n${step.filePath.split("/").pop() ?? step.filePath}`
+      .replace(/["<>[\]{}|`]/g, "'").slice(0, 60);
     lines.push(`  ${id}["${label}"]`);
-    if (idx > 0) {
-      const prev = `S${idx - 1}`;
-      const arrow = step.confidence === "verified" ? "-->" : "-.->";
-      const edgeLbl = step.edgeEvidence
-        ? `|"${sanitizeMermaidLabel(step.edgeEvidence.slice(0, 32))}"|`
-        : "";
-      lines.push(`  ${prev} ${arrow}${edgeLbl} ${id}`);
+    if (i > 0) {
+      const evidence = step.edgeEvidence?.replace(/["<>[\]{}|`]/g, "'").slice(0, 32);
+      lines.push(`  S${i - 1} ${step.confidence === "verified" ? "-->" : "-.->"}${evidence ? `|"${evidence}"|` : ""} ${id}`);
     }
   });
   return lines.join("\n");
 }
 
-function buildChainFromStart(
-  startPath: string,
-  fileMap: Map<string, FlowFileInfo>,
-  outgoing: Map<string, ResolvedDependency[]>,
-  maxDepth = 7
-): Array<{ file: FlowFileInfo; edge?: ResolvedDependency }> {
-  const result: Array<{ file: FlowFileInfo; edge?: ResolvedDependency }> = [];
-  const visited = new Set<string>();
+function longestPath(
+  start: string,
+  nodes: Map<string, FlowNode>,
+  outgoing: Map<string, FlowEdge[]>,
+  maxDepth = 8
+): Array<{ node: FlowNode; edge?: FlowEdge }> {
+  let best: Array<{ node: FlowNode; edge?: FlowEdge }> = [];
+  let bestScore = -1;
 
-  let currentPath: string | null = startPath;
-  let incomingEdge: ResolvedDependency | undefined;
-
-  // Prefer progressing down architectural layers: frontend -> api -> controller -> service -> model -> database
-  const layerOrder: Record<string, number> = {
-    frontend: 1,
-    entry: 2,
-    api: 3,
-    middleware: 3.5,
-    controller: 4,
-    service: 5,
-    model: 6,
-    database: 7,
-    config: 8,
-    util: 8,
-    other: 5.5,
-    test: 9,
-    docs: 9,
-  };
-
-  while (currentPath && result.length < maxDepth) {
-    if (visited.has(currentPath)) break;
-    visited.add(currentPath);
-
-    const file = fileMap.get(currentPath);
-    if (!file) break;
-    result.push({ file, edge: incomingEdge });
-
-    if (file.category === "database" && file.name.toLowerCase() === "schema.prisma") {
-      break;
+  function visit(id: string, seen: Set<string>, path: Array<{ node: FlowNode; edge?: FlowEdge }>, score: number) {
+    const next = (outgoing.get(id) ?? [])
+      .filter((edge) => !seen.has(edge.to) && nodes.has(edge.to))
+      .sort((a, b) => (a.kind === "api_call" ? -1 : 0) - (b.kind === "api_call" ? -1 : 0) || a.line - b.line);
+    if (path.length >= maxDepth || next.length === 0) {
+      if (score > bestScore) { bestScore = score; best = path; }
+      return;
     }
-
-    const candidates: ResolvedDependency[] = (outgoing.get(currentPath) ?? []).filter((dep) => {
-      if (!dep.targetPath || visited.has(dep.targetPath)) return false;
-      const targetFile = fileMap.get(dep.targetPath);
-      if (!targetFile) return false;
-      if (targetFile.category === "config" || targetFile.category === "test" || targetFile.category === "docs") {
-        return false;
-      }
-      // Prefer forward architectural progression
-      return (layerOrder[targetFile.category] ?? 5) >= (layerOrder[file.category] ?? 5) || dep.kind === "api_call";
-    });
-
-    if (candidates.length === 0) break;
-
-    candidates.sort((a, b) => {
-      const score = (d: ResolvedDependency) => {
-        const tf = fileMap.get(d.targetPath!)!;
-        let s = 0;
-        if (d.kind === "api_call") s += 50;
-        if (d.kind === "db_model") s += 35;
-        if (d.confidence === "verified") s += 15;
-        if (tf.category === "controller") s += 20;
-        if (tf.category === "service") s += 18;
-        if (tf.category === "model") s += 14;
-        if (tf.category === "database") s += 10;
-        if (tf.category === "middleware") s -= 5;
-        return s;
-      };
-      return score(b) - score(a);
-    });
-
-    incomingEdge = candidates[0];
-    currentPath = candidates[0].targetPath;
+    for (const edge of next) {
+      const target = nodes.get(edge.to);
+      if (!target) continue;
+      visit(edge.to, new Set([...seen, edge.to]), [...path, { node: target, edge }], score + 1 + (edge.kind === "api_call" ? 3 : 0));
+    }
   }
 
-  return result;
+  const first = nodes.get(start);
+  if (first) visit(start, new Set([start]), [{ node: first }], 1);
+  return best;
 }
 
 /**
- * Traces concrete multi-file code flows strictly from extracted static dependencies and API links.
- * Only emits flows supported by real repository files and edges.
+ * Creates function-level traces only when a call site resolves to a repository symbol
+ * or a frontend API call matches a backend route. Imports by themselves are not flow edges.
  */
 export function detectCodeFlows(
   files: FlowFileInfo[],
   dependencies: ResolvedDependency[],
   serverRoutes: Array<{ method: string; fullPath: string; filePath: string; handler?: string; line: number }>
 ): DetectedFlow[] {
-  const fileMap = new Map(files.map((f) => [f.path, f]));
-  const outgoing = new Map<string, ResolvedDependency[]>();
+  const fileMap = new Map(files.map((file) => [file.path, file]));
+  const nodes = new Map<string, FlowNode>();
+  const outgoing = new Map<string, FlowEdge[]>();
 
-  for (const dep of dependencies) {
-    if (!dep.targetPath) continue;
-    const list = outgoing.get(dep.sourcePath) ?? [];
-    list.push(dep);
-    outgoing.set(dep.sourcePath, list);
+  for (const file of files) {
+    for (const symbol of file.symbols) {
+      if (!CALLABLE.has(symbol.kind) && symbol.kind !== "class") continue;
+      const id = symbolId(file, symbol);
+      nodes.set(id, { id, file, symbol });
+    }
+  }
+
+  function addEdge(edge: FlowEdge) {
+    if (!nodes.has(edge.from) || !nodes.has(edge.to) || edge.from === edge.to) return;
+    const list = outgoing.get(edge.from) ?? [];
+    if (list.some((item) => item.to === edge.to && item.kind === edge.kind)) return;
+    list.push(edge);
+    outgoing.set(edge.from, list);
+  }
+
+  // Function-to-function calls, resolved using actual call expressions and import bindings.
+  for (const file of files) {
+    for (const call of collectCalls(file)) {
+      const target = resolveCall(file, call, fileMap);
+      if (!target) continue;
+      addEdge({
+        from: symbolId(file, call.caller),
+        to: symbolId(target.file, target.symbol),
+        confidence: "verified",
+        evidence: `calls ${target.symbol.name}() (${file.path}:${call.line})`,
+        kind: "call",
+        line: call.line,
+      });
+    }
+  }
+
+  // Join matched frontend API requests to their concrete backend route handler functions.
+  for (const dependency of dependencies) {
+    if (dependency.kind !== "api_call" || !dependency.targetPath || dependency.line === undefined) continue;
+    const source = fileMap.get(dependency.sourcePath);
+    const target = fileMap.get(dependency.targetPath);
+    if (!source || !target) continue;
+    const caller = findCaller(source, dependency.line);
+    const handler = dependency.symbolNames[0];
+    if (!caller || !handler) continue;
+    const targetSymbol = findSymbol(target, handler);
+    if (!targetSymbol) continue;
+    addEdge({
+      from: symbolId(source, caller),
+      to: symbolId(target, targetSymbol),
+      confidence: dependency.confidence,
+      evidence: dependency.evidence,
+      kind: "api_call",
+      line: dependency.line,
+    });
   }
 
   const flows: DetectedFlow[] = [];
   const usedSlugs = new Set<string>();
+  const represented = new Set<string>();
 
-  function chainToSteps(
-    chain: Array<{ file: FlowFileInfo; edge?: ResolvedDependency }>
-  ): FlowStep[] {
-    return chain.map((item, idx) => {
-      const primarySymbol =
-        item.edge?.symbolNames?.[0]
-          ? item.file.symbols.find((s) => s.name === item.edge!.symbolNames[0])
-          : item.file.symbols.find((s) =>
-              ["component", "function", "class", "model"].includes(s.kind)
-            );
-      const endpoint = item.file.apiEndpoints.find((e) => e.kind === "server_route");
-      const confidence: ConfidenceLevel =
-        idx === 0 ? "verified" : item.edge?.confidence ?? "inferred";
+  function addFlow(startId: string, slugValue: string, category: string, title: string, description: string) {
+    if (flows.length >= 12 || !outgoing.has(startId)) return;
+    const chain = longestPath(startId, nodes, outgoing);
+    if (chain.length < 2) return;
 
-      return {
-        order: idx + 1,
-        label: primarySymbol?.name ?? item.file.name,
-        role: ROLE_LABEL[item.file.category] ?? "Module",
-        filePath: item.file.path,
-        line: primarySymbol?.startLine ?? endpoint?.line ?? 1,
-        symbolName: primarySymbol?.name,
-        detail:
-          item.edge?.evidence ??
-          (endpoint
-            ? `Defines ${endpoint.method} ${endpoint.path}`
-            : `${ROLE_LABEL[item.file.category] ?? "Module"} in ${item.file.path}`),
-        confidence,
-        edgeEvidence: item.edge?.kind === "api_call" ? item.edge.evidence : item.edge?.kind,
-      };
-    });
-  }
-
-  function addFlowIfValid(
-    slug: string,
-    category: string,
-    title: string,
-    description: string,
-    chain: Array<{ file: FlowFileInfo; edge?: ResolvedDependency }>
-  ) {
-    if (usedSlugs.has(slug) || chain.length < 2) return;
+    let slug = slugify(slugValue), suffix = 2;
+    while (usedSlugs.has(slug)) slug = `${slugify(slugValue).slice(0, 58)}-${suffix++}`;
     usedSlugs.add(slug);
-    const steps = chainToSteps(chain);
-    const hasInferred = steps.some((s) => s.confidence === "inferred");
+
+    const steps: FlowStep[] = chain.map((item, index) => ({
+      order: index + 1,
+      label: item.node.symbol.name,
+      role: ROLE_LABEL[item.node.file.category] ?? "Module",
+      filePath: item.node.file.path,
+      line: item.node.symbol.startLine,
+      symbolName: item.node.symbol.name,
+      detail: item.edge?.evidence ?? `Entry point: ${item.node.symbol.kind} ${item.node.symbol.name}`,
+      confidence: item.edge?.confidence ?? "verified",
+      edgeEvidence: item.edge?.evidence,
+    }));
+
     flows.push({
       slug,
       category,
       title,
       description,
-      entryFile: chain[0].file.path,
-      confidence: hasInferred ? "inferred" : "verified",
+      entryFile: chain[0].node.file.path,
+      confidence: steps.some((step) => step.confidence === "inferred") ? "inferred" : "verified",
       steps,
-      mermaidDiagram: buildMermaidSequence(steps),
+      mermaidDiagram: mermaid(steps),
     });
+    chain.forEach((item) => represented.add(item.node.id));
   }
 
-  // 1. Frontend login / auth flow
-  const loginUi = files.find(
-    (f) => f.category === "frontend" && /login|signin/i.test(f.path)
-  );
-  if (loginUi) {
-    addFlowIfValid(
-      "user-login",
-      "auth",
-      "User Login Flow",
-      "Traces how login form submission travels through the API client, auth route, controller/service, and user database model.",
-      buildChainFromStart(loginUi.path, fileMap, outgoing, 7)
+  // First create end-to-end flows beginning at the caller of a matched API request.
+  for (const dependency of dependencies) {
+    if (flows.length >= 12) break;
+    if (dependency.kind !== "api_call" || !dependency.targetPath || dependency.line === undefined) continue;
+    const source = fileMap.get(dependency.sourcePath);
+    if (!source) continue;
+    const caller = findCaller(source, dependency.line);
+    if (!caller) continue;
+    const route = serverRoutes.find((item) =>
+      item.filePath === dependency.targetPath &&
+      (!dependency.symbolNames[0] || item.handler === dependency.symbolNames[0])
+    );
+    const path = route?.fullPath ?? dependency.evidence;
+    const method = route?.method ?? "API";
+    const category = flowCategory(path);
+    addFlow(
+      symbolId(source, caller),
+      `api-${source.path}-${caller.name}-${path}`,
+      category,
+      flowTitle(category, method, path),
+      `Function-level trace from ${caller.name} through a statically matched API route. Subsequent steps are backed by resolved call sites.`
     );
   }
 
-  // 2. User registration flow
-  const registerUi = files.find(
-    (f) => f.category === "frontend" && /register|signup/i.test(f.path)
-  );
-  if (registerUi) {
-    addFlowIfValid(
-      "user-registration",
-      "auth",
-      "User Registration Flow",
-      "Traces account creation from the registration UI through backend auth handlers and database persistence.",
-      buildChainFromStart(registerUi.path, fileMap, outgoing, 7)
+  // Add frontend function traces where imported or local functions are actually invoked.
+  for (const file of files) {
+    if (flows.length >= 12) break;
+    if (file.category !== "frontend") continue;
+    const entries = file.symbols.filter((symbol) =>
+      CALLABLE.has(symbol.kind) && (symbol.exported || symbol.kind === "component" || symbol.kind === "hook")
     );
-  }
-
-  // 3. Frontend-to-Backend general API flows
-  const apiCallEdges = dependencies.filter((d) => d.kind === "api_call" && d.targetPath);
-  for (const edge of apiCallEdges) {
-    const src = fileMap.get(edge.sourcePath);
-    if (!src) continue;
-    const isTaskOrMain = /task|order|item|project|post|product|dashboard/i.test(src.path);
-    const isUpload = /upload|attach|file/i.test(edge.evidence);
-    const isPayment = /stripe|pay|bill|checkout|webhook/i.test(edge.evidence);
-
-    if (isUpload && !usedSlugs.has("file-upload")) {
-      const targetChain = buildChainFromStart(edge.targetPath!, fileMap, outgoing, 5);
-      addFlowIfValid(
-        "file-upload",
-        "upload",
-        "File Upload Flow",
-        `Detected upload API interaction (${edge.evidence}) connecting client code to backend upload handling.`,
-        [{ file: src }, ...targetChain.map((item, i) => (i === 0 ? { file: item.file, edge } : item))]
-      );
-    } else if (isPayment && !usedSlugs.has("payment-flow")) {
-      const targetChain = buildChainFromStart(edge.targetPath!, fileMap, outgoing, 5);
-      addFlowIfValid(
-        "payment-flow",
-        "payment",
-        "Payment / Billing Flow",
-        `Detected billing API interaction (${edge.evidence}).`,
-        [{ file: src }, ...targetChain.map((item, i) => (i === 0 ? { file: item.file, edge } : item))]
-      );
-    } else if (isTaskOrMain && !usedSlugs.has("frontend-backend-api")) {
-      // Try starting from a component that imports the API client
-      const callerDep = dependencies.find(
-        (d) => d.targetPath === src.path && fileMap.get(d.sourcePath)?.category === "frontend"
-      );
-      const chain: Array<{ file: FlowFileInfo; edge?: ResolvedDependency }> = [];
-      if (callerDep) {
-        chain.push({ file: fileMap.get(callerDep.sourcePath)! });
-        chain.push({ file: src, edge: callerDep });
-      } else {
-        chain.push({ file: src });
-      }
-      const backendChain = buildChainFromStart(edge.targetPath!, fileMap, outgoing, 5);
-      for (let i = 0; i < backendChain.length; i++) {
-        chain.push(i === 0 ? { file: backendChain[i].file, edge } : backendChain[i]);
-      }
-      addFlowIfValid(
-        "frontend-backend-api",
+    for (const symbol of entries) {
+      if (flows.length >= 12) break;
+      const id = symbolId(file, symbol);
+      if (represented.has(id)) continue;
+      addFlow(
+        id,
+        `function-${file.path}-${symbol.name}`,
         "frontend_backend",
-        "Frontend to Backend API Flow",
-        `Traces a verified API request (${edge.evidence}) from UI component through backend service and data layers.`,
-        chain
+        `${symbol.name} Function Flow`,
+        `Static call chain beginning at ${symbol.name}. Each step resolves to a repository function or method.`
       );
     }
   }
 
-  // 4. Webhook / Payment backend route flow (if no client-initiated payment flow exists)
-  if (!usedSlugs.has("payment-flow")) {
-    const webhookRoute = serverRoutes.find((r) => /stripe|payment|billing|webhook/i.test(r.fullPath) || /stripe|billing/i.test(r.filePath));
-    if (webhookRoute) {
-      addFlowIfValid(
-        "payment-flow",
-        "payment",
-        "Payment Webhook Flow",
-        `Incoming webhook route ${webhookRoute.method} ${webhookRoute.fullPath} processed by backend billing logic.`,
-        buildChainFromStart(webhookRoute.filePath, fileMap, outgoing, 5)
-      );
-    }
-  }
-
-  // 5. Database interaction flow (pick a service/model directly connected to DB)
-  if (!usedSlugs.has("database-interaction")) {
-    const dbDep = dependencies.find(
-      (d) =>
-        d.kind === "db_model" ||
-        (d.targetPath && fileMap.get(d.targetPath)?.category === "database")
-    );
-    if (dbDep && dbDep.targetPath) {
-      const callerDep = dependencies.find(
-        (d) => d.targetPath === dbDep.sourcePath && ["controller", "service", "api"].includes(fileMap.get(d.sourcePath)?.category ?? "")
-      );
-      const chain: Array<{ file: FlowFileInfo; edge?: ResolvedDependency }> = [];
-      if (callerDep) {
-        chain.push({ file: fileMap.get(callerDep.sourcePath)! });
-        chain.push({ file: fileMap.get(dbDep.sourcePath)!, edge: callerDep });
-      } else {
-        chain.push({ file: fileMap.get(dbDep.sourcePath)! });
-      }
-      chain.push({ file: fileMap.get(dbDep.targetPath)!, edge: dbDep });
-      addFlowIfValid(
-        "database-interaction",
-        "database",
-        "Database Interaction Flow",
-        `Shows how application modules interact with ${fileMap.get(dbDep.targetPath)!.name}.`,
-        chain
-      );
-    }
-  }
-
-  // 6. Auth route fallback (backend-only repos)
-  if (!usedSlugs.has("user-login")) {
-    const authRoute = serverRoutes.find((r) => /auth|login|token/i.test(r.fullPath));
-    if (authRoute) {
-      addFlowIfValid(
-        "auth-api-flow",
-        "auth",
-        "Authentication API Flow",
-        `Backend authentication flow starting at ${authRoute.method} ${authRoute.fullPath}.`,
-        buildChainFromStart(authRoute.filePath, fileMap, outgoing, 6)
-      );
-    }
-  }
-
-  // 7. Fallback generic API request flow if we found routes but none of the above triggered
-  if (flows.length === 0 && serverRoutes.length > 0) {
-    const first = serverRoutes[0];
-    addFlowIfValid(
-      "api-request-flow",
-      "api",
-      "API Request Flow",
-      `Traces request handling starting at ${first.method} ${first.fullPath}.`,
-      buildChainFromStart(first.filePath, fileMap, outgoing, 6)
+  // For backend-only repositories, start from route handlers with downstream function calls.
+  for (const route of serverRoutes) {
+    if (flows.length >= 12 || !route.handler) break;
+    const file = fileMap.get(route.filePath);
+    if (!file) continue;
+    const handler = findSymbol(file, route.handler);
+    if (!handler) continue;
+    const id = symbolId(file, handler);
+    if (represented.has(id)) continue;
+    const category = flowCategory(route.fullPath);
+    addFlow(
+      id,
+      `route-${route.method}-${route.fullPath}-${route.handler}`,
+      category,
+      flowTitle(category, route.method, route.fullPath),
+      `Backend route trace from ${route.method} ${route.fullPath}; downstream steps are based on resolved function calls.`
     );
   }
 
