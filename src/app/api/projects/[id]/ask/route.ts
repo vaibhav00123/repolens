@@ -58,7 +58,7 @@ export async function POST(
     // Load prior history scoped strictly to this conversation & project
     const historyRows = await prisma.message.findMany({
       where: { conversationId, projectId: id },
-      orderBy: { createdAt: "asc" },
+      orderBy: { createdAt: "desc" },
       take: 10,
       select: { role: true, content: true },
     });
@@ -80,7 +80,7 @@ export async function POST(
     const answer = await generateRepoAnswer({
       projectName: project.name,
       question: parsed.data.question.trim(),
-      history: historyRows.map((m) => ({
+      history: [...historyRows].reverse().map((m) => ({
         role: m.role === "assistant" ? "assistant" : "user",
         content: m.content,
       })),
