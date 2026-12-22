@@ -65,6 +65,12 @@ const ROLE_LABEL: Record<string, string> = {
 const CALLABLE = new Set(["function", "method", "component", "hook", "endpoint"]);
 const CONTROL_WORDS = new Set(["if", "for", "while", "switch", "catch", "return", "new", "super", "this", "def", "class", "with", "assert", "raise", "except", "try"]);
 
+function flowRole(file: FlowFileInfo): string {
+  const isClientEntry = file.category === "entry" &&
+    /(^|\/)(frontend|client|web|ui)(\/|$)/i.test(file.path);
+  return isClientEntry ? "UI / Client Entry" : ROLE_LABEL[file.category] ?? "Module";
+}
+
 function symbolId(file: FlowFileInfo, symbol: ParsedSymbol): string {
   return `${file.path}::${symbol.name}@${symbol.startLine}`;
 }
@@ -400,7 +406,7 @@ export function detectCodeFlows(
     const steps: FlowStep[] = chain.map((item, index) => ({
       order: index + 1,
       label: item.node.symbol.name,
-      role: ROLE_LABEL[item.node.file.category] ?? "Module",
+      role: flowRole(item.node.file),
       filePath: item.node.file.path,
       line: item.node.symbol.startLine,
       symbolName: item.node.symbol.name,
