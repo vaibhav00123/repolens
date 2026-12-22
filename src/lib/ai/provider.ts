@@ -409,6 +409,43 @@ async function callConfiguredProvider(
  * Generates a grounded answer for Ask RepoLens using retrieved repository chunks.
  * Clearly distinguishes static-retrieval mode (no AI key) from LLM-synthesized responses.
  */
+function buildProviderFallback(
+  chunks: RetrievedChunk[],
+  provider: string
+): AIAnswerResult {
+  const citations = chunks.slice(0, 6).flatMap((chunk) => {
+    const evidence = getChunkEvidenceExcerpt(chunk);
+    return evidence
+      ? [{
+          filePath: chunk.filePath,
+          startLine: evidence.startLine,
+          endLine: evidence.endLine,
+          symbolName: chunk.symbolName ?? undefined,
+        }]
+      : [];
+  });
+  const tick = String.fromCharCode(96);
+  const sourceList = citations.map((citation, index) =>
+    (index + 1) + ". " + tick + citation.filePath + tick +
+    " (lines " + citation.startLine + "–" + citation.endLine + ")"
+  );
+
+  return {
+    content: [
+      "**AI provider temporarily unavailable — showing repository evidence instead**",
+      "",
+      "The configured " + provider + " provider did not return a usable response. RepoLens has not guessed an explanation; these are the matching indexed source excerpts available for your question:",
+      "",
+      ...sourceList,
+      "",
+      "Retry the question when the provider is available.",
+    ].join("\n"),
+    providerUsed: "static-retrieval-fallback",
+    isConfigured: true,
+    rawCitations: citations,
+  };
+}
+
 export async function generateRepoAnswer(input: {
   projectName: string;
   question: string;
@@ -491,7 +528,13 @@ export async function generateRepoAnswer(input: {
     { role: "user", content: userWithEvidence },
   ];
 
-  const reply = await callConfiguredProvider(status, systemPrompt, messages);
+  let reply: string;
+  try {
+    reply = await callConfiguredProvider(status, systemPrompt, messages);
+  } catch {
+    return buildProviderFallback(evidenceChunks, status.provider ?? "configured");
+  }
+
   const citations = parseCitationsFromText(reply, evidenceChunks);
 
   if (!reply || citations.length === 0) {
@@ -666,9 +709,42 @@ export async function generateFileExplanation(input: {
     JSON.stringify(focusedCode),
   ].join("\n");
 
-  const explanation = await callConfiguredProvider(status, systemPrompt, [
-    { role: "user", content: prompt },
-  ]);
+  let explanation: string;
+  try {
+    explanation = await callConfiguredProvider(status, systemPrompt, [
+      { role: "user", content: prompt },
+    ]);
+  } catch {
+    const symbolList = input.symbols.slice(0, 12).map((symbol) =>
+      "- " + symbol.name + " (" + symbol.kind + ", lines " +
+      symbol.startLine + "-" + symbol.endLine + ")"
+    );
+    const importList = input.imports.slice(0, 12).map((item) =>
+      "- " + item.specifier + (item.resolvedPath ? " -> " + item.resolvedPath : " (external or unresolved)")
+    );
+    explanation = [
+      "**AI provider temporarily unavailable — static file analysis**",
+      "",
+      "RepoLens could not reach the configured AI provider, so this summary uses only indexed structural metadata.",
+      "",
+      "File: " + input.filePath,
+      "Language: " + input.language,
+      "Role: " + input.category,
+      "Supplied source lines: " + sLine + "-" + citedEndLine,
+      "",
+      "Extracted symbols:",
+      ...(symbolList.length ? symbolList : ["- No symbols were extracted."]),
+      "",
+      "Imports:",
+      ...(importList.length ? importList : ["- No imports were extracted."]),
+      "",
+      "Known dependent files:",
+      ...(input.dependents.slice(0, 12).map((file) => "- " + file).length
+        ? input.dependents.slice(0, 12).map((file) => "- " + file)
+        : ["- None indexed."]),
+    ].join("\n");
+  }
+
 
   return {
     explanation,
