@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+export const maxDuration = 300;
+
 import { z } from "zod";
 import crypto from "node:crypto";
 import { prisma } from "@/lib/db";
