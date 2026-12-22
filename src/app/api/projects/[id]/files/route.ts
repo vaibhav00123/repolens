@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { errorToResponse } from "@/lib/apiHelpers";
+import { requireProjectAccess } from "@/lib/authz";
 
 export async function GET(
   _req: Request,
