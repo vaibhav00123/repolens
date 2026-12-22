@@ -4,6 +4,7 @@ import { generateMarkdownDocumentation } from "@/lib/analysis/setupAndDocs";
 import { errorToResponse } from "@/lib/apiHelpers";
 import { safeJsonParse } from "@/lib/utils";
 import type { SetupGuideData } from "@/lib/types";
+import { requireProjectAccess } from "@/lib/authz";
 
 export async function POST(
   _req: Request,
