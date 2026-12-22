@@ -319,7 +319,7 @@ export async function generateRepoAnswer(input: {
     return {
       content:
         "I couldn't verify this from the available repository content.\n\nNo complete source excerpts were available for your question. Try naming a specific file, function, route, or concept present in the codebase.",
-      providerUsed: status.configured ? status.provider + ":" + status.model : "static-retrieval",
+      providerUsed: status.configured ? `${status.provider}:${status.model}` : "static-retrieval",
       isConfigured: status.configured,
       rawCitations: [],
     };
@@ -394,7 +394,7 @@ export async function generateRepoAnswer(input: {
   if (!reply || citations.length === 0) {
     return {
       content: "I couldn't verify this from the available repository content. The answer did not include a citation to an exact retrieved file and line range.",
-      providerUsed: status.provider + ":" + status.model,
+      providerUsed: `${status.provider}:${status.model}`,
       isConfigured: true,
       rawCitations: [],
     };
@@ -402,7 +402,7 @@ export async function generateRepoAnswer(input: {
 
   return {
     content: reply,
-    providerUsed: status.provider + ":" + status.model,
+    providerUsed: `${status.provider}:${status.model}`,
     isConfigured: true,
     rawCitations: citations,
   };
@@ -549,7 +549,7 @@ export async function generateFileExplanation(input: {
     return {
       explanation: "I couldn't verify this from the available repository content because no complete source line fits the evidence limit.",
       isConfigured: true,
-      providerUsed: status.provider + ":" + status.model,
+      providerUsed: `${status.provider}:${status.model}`,
       sources: [],
     };
   }
