@@ -152,16 +152,16 @@ export function getChunkEvidenceExcerpt(
   let excerpt = chunk.content;
   if (excerpt.length > maxChars) {
     const bounded = excerpt.slice(0, maxChars);
-    const lastNewline = bounded.lastIndexOf("\\n");
+    const lastNewline = bounded.lastIndexOf("\n");
     if (lastNewline < 0) return null;
     excerpt = bounded.slice(0, lastNewline);
   }
 
   const declaredLineCount = chunk.endLine - chunk.startLine + 1;
-  const excerptLines = excerpt.split(/\\r?\\n/).slice(0, declaredLineCount);
+  const excerptLines = excerpt.split(/\r?\n/).slice(0, declaredLineCount);
   if (excerptLines.length === 0) return null;
 
-  const content = excerptLines.join("\\n");
+  const content = excerptLines.join("\n");
   if (!content) return null;
 
   return {
