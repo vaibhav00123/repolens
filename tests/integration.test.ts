@@ -235,7 +235,7 @@ describe("End-to-End Integration (SQLite Persistence + Analysis + Retrieval + Is
         },
       });
 
-      const duplicateContent = Buffer.from("export const replacement = true;\\n");
+      const duplicateContent = Buffer.from("export const replacement = true;\n");
       await expect(runAnalysisPipeline({
         projectId: project.id,
         projectName: project.name,
