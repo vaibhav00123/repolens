@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AIProviderError, fetchAIProviderJson } from "@/lib/ai/provider";
+import { AIProviderError, fetchAIProviderJson, generateRepoAnswer } from "@/lib/ai/provider";
+import type { RetrievedChunk } from "@/lib/retrieval";
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 describe("AI provider request reliability", () => {
@@ -88,4 +90,37 @@ describe("AI provider request reliability", () => {
     expect(result).toEqual({ ok: true });
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+
+  it("falls back to deterministic repository citations after provider retries are exhausted", async () => {
+    vi.stubEnv("AI_PROVIDER", "openai");
+    vi.stubEnv("OPENAI_API_KEY", "test-key");
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("network unavailable")));
+
+    const chunk: RetrievedChunk = {
+      filePath: "src/auth.ts",
+      startLine: 4,
+      endLine: 5,
+      symbolName: "authenticate",
+      chunkType: "symbol",
+      content: "export function authenticate() {\\n  return true;\\n}",
+      score: 10,
+    };
+
+    const answer = await generateRepoAnswer({
+      projectName: "Example",
+      question: "Where is auth handled?",
+      history: [],
+      chunks: [chunk],
+    });
+
+    expect(answer.providerUsed).toBe("static-retrieval-fallback");
+    expect(answer.content).toContain("AI provider temporarily unavailable");
+    expect(answer.rawCitations).toEqual([{
+      filePath: "src/auth.ts",
+      startLine: 4,
+      endLine: 5,
+      symbolName: "authenticate",
+    }]);
+  });
+
 });
