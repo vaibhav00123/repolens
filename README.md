@@ -194,9 +194,9 @@ To enable natural-language synthesis in **Ask RepoLens** and **Explain This File
 
 ### Known Limitations
 
-- **Private GitHub repositories:** GitHub OAuth is not yet implemented; download the repository locally and use **Upload ZIP**.
+- **Private GitHub repositories:** GitHub OAuth is used for sign-in and project ownership, not as a repository-content token. Private sources remain ZIP-upload-only unless a separate repository-access permission flow is added.
 - **Static analysis boundary:** Dynamic dispatch, runtime reflection, string-computed imports, and external consumers cannot be resolved statically. Uncertain links are marked `inferred`.
-- **Single-workspace MVP:** No user authentication/multi-tenant RBAC layer is enabled by default; deploy behind authentication if exposing publicly.
+- **Per-user workspaces:** GitHub sign-in is required. New projects are owned by the signed-in user; project pages and project APIs enforce that ownership. Existing unowned development projects can be adopted only through the explicit initial-owner setting.
 - **Ingestion caps (configurable via env):** Default max 25 MB ZIP, 600 indexed source files, 300 KB per file, 40 MB uncompressed total.
 
 ---
@@ -207,7 +207,8 @@ To enable natural-language synthesis in **Ask RepoLens** and **Explain This File
 - **SSRF protection:** Strict `https://github.com/<owner>/<repo>` validation; redirect host allowlist (`api.github.com`, `github.com`, `codeload.github.com`, `raw.githubusercontent.com`); embedded credentials rejected.
 - **ZIP extraction safety:** CRC32 verification, entry-count and uncompressed byte limits, path-traversal blocking using raw `unsafeOriginalName` entries.
 - **Secret redaction:** Real `.env*` files retain variable names only (`[REDACTED]`); key/cert files omit raw contents; common API key/token patterns are masked before storage.
-- **Project isolation:** All database queries, retrieval chunks, conversations, and citations filter strictly by `projectId`.
+- **GitHub authentication:** Sign-in is required. Every project has an owning user, and project pages/APIs verify ownership before returning data.
+- **Project isolation:** All database queries, retrieval chunks, conversations, and citations are scoped to both the authenticated owner and `projectId`.
 - **Safe rendering:** Markdown uses `react-markdown` with `remark-gfm` and no raw HTML rendering; Mermaid uses `securityLevel: "strict"`.
 
 ---
@@ -223,10 +224,30 @@ npm run build       # Production Next.js build
 
 ---
 
+## Authentication and AI setup
+
+### GitHub sign-in
+1. Create a GitHub OAuth App in GitHub Developer Settings.
+2. Set the local callback URL to `http://localhost:3000/api/auth/callback/github`. Use your deployed app's HTTPS URL for production.
+3. Copy its Client ID and Client Secret into `.env` as `AUTH_GITHUB_ID` and `AUTH_GITHUB_SECRET`.
+4. Generate an Auth.js secret with `npx auth secret` (or `openssl rand -base64 32`) and set it as `AUTH_SECRET`.
+5. Run `npx prisma db push && npx prisma generate`, then restart the server.
+
+Existing local projects created before GitHub sign-in have no owner. To preserve them on a trusted single-user development database, set `AUTH_INITIAL_OWNER_GITHUB_LOGIN` to that exact GitHub login before the first sign-in. The first matching login adopts only unowned, non-demo projects. Leave this variable unset on a fresh multi-user deployment.
+
+### Gemini API
+1. Create/copy a Gemini API key from [Google AI Studio](https://aistudio.google.com/app/apikey).
+2. Put it in the server-side `.env` as `GEMINI_API_KEY`; set `AI_PROVIDER=gemini` and optionally `GEMINI_MODEL=gemini-3.5-flash-lite`.
+3. Never use a `NEXT_PUBLIC_` prefix for the key, commit `.env`, or paste the key into chat or GitHub.
+4. Restart `npm run dev`. The dashboard should show `gemini` instead of `Static Mode` when the key is present. This status confirms configuration is present; a real Ask request confirms the provider accepts the key.
+
+### Environment template
+Copy `.env.example` to `.env` and fill in private values. Keep `.env` local and untracked.
+
 ## Deployment
 
 1. Provision a Node.js `>= 20` host (Railway, Render, Fly.io, VPS, or Docker).
-2. Set `DATABASE_URL` (use PostgreSQL for multi-instance/serverless production since SQLite requires persistent local disk) and any optional AI/GitHub env vars.
+2. Set `DATABASE_URL`, `AUTH_SECRET`, GitHub OAuth credentials, and any AI provider variables. Use PostgreSQL for multi-instance/serverless production since SQLite requires persistent local disk.
 3. Run `npm ci && npm run build`.
 4. Run `npx prisma db push` (or `npx prisma migrate deploy` for tracked migrations) and optionally `npm run db:seed`.
 5. Start with `npm run start`.

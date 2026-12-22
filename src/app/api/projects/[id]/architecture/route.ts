@@ -4,6 +4,7 @@ import { buildArchitectureGraph } from "@/lib/analysis/architectureBuilder";
 import { errorToResponse } from "@/lib/apiHelpers";
 import { safeJsonParse } from "@/lib/utils";
 import type { ApiEndpointRef, ConfidenceLevel, DependencyKind, FileCategory } from "@/lib/types";
+import { requireProjectAccess } from "@/lib/authz";
 
 export async function GET(
   req: Request,
@@ -11,6 +12,8 @@ export async function GET(
 ) {
   try {
     const { id } = await context.params;
+    const access = await requireProjectAccess(id);
+    if (!access.ok) return access.response;
     const url = new URL(req.url);
     const includeExternal = url.searchParams.get("external") !== "false";
 

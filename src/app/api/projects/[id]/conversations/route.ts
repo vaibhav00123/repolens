@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { errorToResponse } from "@/lib/apiHelpers";
 import { safeJsonParse } from "@/lib/utils";
 import type { SourceCitation } from "@/lib/types";
+import { requireProjectAccess } from "@/lib/authz";
 
 export async function GET(
   _req: Request,
@@ -10,6 +11,8 @@ export async function GET(
 ) {
   try {
     const { id } = await context.params;
+    const access = await requireProjectAccess(id);
+    if (!access.ok) return access.response;
     const conversations = await prisma.conversation.findMany({
       where: { projectId: id },
       orderBy: { updatedAt: "desc" },
@@ -38,6 +41,8 @@ export async function POST(
 ) {
   try {
     const { id } = await context.params;
+    const access = await requireProjectAccess(id);
+    if (!access.ok) return access.response;
     const conv = await prisma.conversation.create({
       data: { projectId: id, title: "New Conversation" },
     });

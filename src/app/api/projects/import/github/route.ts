@@ -7,6 +7,9 @@ import { fetchPublicGitHubRepo } from "@/lib/ingestion/githubFetcher";
 import { runAnalysisPipeline } from "@/lib/analysis/pipeline";
 import { errorToResponse } from "@/lib/apiHelpers";
 import { slugify } from "@/lib/utils";
+import { authenticationRequiredResponse, getAuthenticatedUser } from "@/lib/authz";
+
+export const maxDuration = 300;
 
 const bodySchema = z.object({
   url: z.string().min(1),
@@ -14,6 +17,9 @@ const bodySchema = z.object({
 
 export async function POST(req: Request) {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user) return authenticationRequiredResponse();
+
     const raw = await req.json().catch(() => null);
     const parsed = bodySchema.safeParse(raw);
     if (!parsed.success) {
@@ -41,6 +47,7 @@ export async function POST(req: Request) {
     const project = await prisma.project.create({
       data: {
         slug: `${slugify(`${owner}-${repo}`)}-${uniqueSuffix}`,
+        userId: user.id,
         name: `${owner}/${repo}`,
         sourceType: "GITHUB",
         repoUrl: normalizedUrl,

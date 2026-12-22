@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { errorToResponse } from "@/lib/apiHelpers";
+import { requireProjectAccess } from "@/lib/authz";
 
 export async function GET(
   _req: Request,
@@ -8,6 +9,8 @@ export async function GET(
 ) {
   try {
     const { id } = await context.params;
+    const access = await requireProjectAccess(id);
+    if (!access.ok) return access.response;
     const project = await prisma.project.findUnique({
       where: { id },
       select: {

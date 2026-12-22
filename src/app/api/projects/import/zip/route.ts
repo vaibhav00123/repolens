@@ -7,9 +7,15 @@ import { errorToResponse } from "@/lib/apiHelpers";
 import { LIMITS } from "@/lib/security";
 import { RepoLensError } from "@/lib/types";
 import { slugify } from "@/lib/utils";
+import { authenticationRequiredResponse, getAuthenticatedUser } from "@/lib/authz";
+
+export const maxDuration = 300;
 
 export async function POST(req: Request) {
   try {
+    const user = await getAuthenticatedUser();
+    if (!user) return authenticationRequiredResponse();
+
     const formData = await req.formData().catch(() => null);
     if (!formData) {
       throw new RepoLensError({
@@ -65,6 +71,7 @@ export async function POST(req: Request) {
     const project = await prisma.project.create({
       data: {
         slug: `${slugify(baseProjectName)}-${uniqueSuffix}`,
+        userId: user.id,
         name: baseProjectName,
         sourceType: "ZIP",
         repoUrl: null,

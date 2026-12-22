@@ -19,6 +19,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { BrandLogo } from "./BrandLogo";
+import { AccountMenu } from "./AccountMenu";
 import { ImportSection } from "./ImportSection";
 import { LandingGraphPreview } from "./LandingGraphPreview";
 import { useTheme } from "./ThemeProvider";
@@ -42,12 +43,14 @@ interface LandingClientProps {
   initialProjects: ProjectSummaryCard[];
   demoProjectId: string | null;
   aiConfigured: boolean;
+  user: { name: string | null; githubLogin: string; image: string | null };
 }
 
 export function LandingClient({
   initialProjects,
   demoProjectId,
   aiConfigured,
+  user,
 }: LandingClientProps) {
   const router = useRouter();
   const { theme, toggleTheme } = useTheme();
@@ -137,6 +140,7 @@ export function LandingClient({
               />
               {aiConfigured ? "AI Ready" : "Static Mode (AI Optional)"}
             </span>
+            <AccountMenu name={user.name} githubLogin={user.githubLogin} image={user.image} />
             <button
               type="button"
               onClick={toggleTheme}

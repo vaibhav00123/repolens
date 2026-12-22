@@ -7,8 +7,24 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+model User {
+  id          String   @id @default(cuid())
+  githubId    String   @unique
+  githubLogin String   @unique
+  name        String?
+  email       String?
+  image       String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  projects Project[]
+
+  @@index([githubLogin])
+}
+
 model Project {
   id                  String   @id @default(cuid())
+  userId              String?
   slug                String   @unique
   name                String
   sourceType          String   // GITHUB | ZIP | DEMO
@@ -43,6 +59,7 @@ model Project {
   updatedAt           DateTime @updatedAt
   lastAnalyzedAt      DateTime?
 
+  user          User?          @relation(fields: [userId], references: [id], onDelete: Cascade)
   analysisRuns  AnalysisRun[]
   files         RepositoryFile[]
   symbols       Symbol[]
@@ -52,6 +69,7 @@ model Project {
   conversations Conversation[]
   generatedDocs GeneratedDoc[]
 
+  @@index([userId, updatedAt])
   @@index([sourceType])
   @@index([analysisStatus])
 }

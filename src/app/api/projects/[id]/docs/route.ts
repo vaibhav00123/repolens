@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { errorToResponse } from "@/lib/apiHelpers";
 import { safeJsonParse } from "@/lib/utils";
 import type { DocIssue } from "@/lib/types";
+import { requireProjectAccess } from "@/lib/authz";
 
 export async function GET(
   _req: Request,
@@ -10,6 +11,8 @@ export async function GET(
 ) {
   try {
     const { id } = await context.params;
+    const access = await requireProjectAccess(id);
+    if (!access.ok) return access.response;
     const project = await prisma.project.findUnique({
       where: { id },
       select: { docIssuesJson: true, commitHash: true },

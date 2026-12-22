@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { errorToResponse } from "@/lib/apiHelpers";
+import { requireProjectAccess } from "@/lib/authz";
 
 export async function DELETE(
   _req: Request,
@@ -8,6 +9,8 @@ export async function DELETE(
 ) {
   try {
     const { id, convId } = await context.params;
+    const access = await requireProjectAccess(id);
+    if (!access.ok) return access.response;
     const conv = await prisma.conversation.findFirst({
       where: { id: convId, projectId: id },
     });

@@ -24,6 +24,7 @@ import {
   X,
 } from "lucide-react";
 import { BrandLogo } from "../BrandLogo";
+import { AccountMenu } from "../AccountMenu";
 import { useTheme } from "../ThemeProvider";
 import { ErrorBanner } from "../ErrorBanner";
 import type { ErrorDetail } from "@/lib/types";
@@ -56,7 +57,13 @@ const NAV_ITEMS: Array<{
 
 const VALID_TABS = new Set<DashboardTab>(NAV_ITEMS.map((i) => i.id));
 
-export function DashboardShell({ projectId }: { projectId: string }) {
+export function DashboardShell({
+  projectId,
+  user,
+}: {
+  projectId: string;
+  user: { name: string | null; githubLogin: string; image: string | null };
+}) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { theme, toggleTheme } = useTheme();
@@ -160,20 +167,25 @@ export function DashboardShell({ projectId }: { projectId: string }) {
   );
 
   async function handleReanalyze() {
-    if (reanalyzing) return;
+    if (reanalyzing || project?.analysisStatus === "running") return;
     setReanalyzing(true);
     setError(null);
+    setProject((current) => current
+      ? { ...current, analysisStatus: "running", errorMessage: null }
+      : current
+    );
     try {
       const res = await fetch(`/api/projects/${projectId}/reanalyze`, {
         method: "POST",
       });
+      const data = (await res.json().catch(() => ({}))) as { error?: ErrorDetail };
       if (!res.ok) {
-        const data = (await res.json()) as { error?: ErrorDetail };
+        await loadProject();
         setError(
           data.error ?? {
             code: "REANALYZE_FAILED",
             message: "Could not re-analyse this project.",
-            recoveryAction: "Try again in a moment.",
+            recoveryAction: "The previous analysis is still available. Refresh the project and retry.",
             retryable: true,
           }
         );
@@ -181,10 +193,11 @@ export function DashboardShell({ projectId }: { projectId: string }) {
       }
       await loadProject();
     } catch {
+      await loadProject();
       setError({
         code: "NETWORK_ERROR",
         message: "Failed to trigger reanalysis.",
-        recoveryAction: "Check server connectivity and retry.",
+        recoveryAction: "The previous analysis is still available. Check server connectivity and retry.",
         retryable: true,
       });
     } finally {
@@ -193,18 +206,34 @@ export function DashboardShell({ projectId }: { projectId: string }) {
   }
 
   async function handleConfirmDelete() {
+    if (deleting) return;
     setDeleting(true);
+    setError(null);
     try {
       const res = await fetch(`/api/projects/${projectId}`, { method: "DELETE" });
       if (res.ok) {
         router.push("/");
-      } else {
-        setConfirmDeleteOpen(false);
+        return;
       }
+      const data = (await res.json().catch(() => ({}))) as { error?: ErrorDetail };
+      setError(data.error ?? {
+        code: "DELETE_FAILED",
+        message: "Could not delete this project.",
+        recoveryAction: "Retry the delete action or refresh the page.",
+        retryable: true,
+      });
+    } catch {
+      setError({
+        code: "NETWORK_ERROR",
+        message: "Failed to delete the project.",
+        recoveryAction: "Check your connection and retry.",
+        retryable: true,
+      });
     } finally {
       setDeleting(false);
     }
   }
+
 
   if (loading && !project) {
     return (
@@ -294,6 +323,7 @@ export function DashboardShell({ projectId }: { projectId: string }) {
               key={item.id}
               type="button"
               onClick={() => navigate(item.id)}
+              aria-current={active ? "page" : undefined}
               className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors ${
                 active
                   ? "bg-blue-600/10 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400"
@@ -322,11 +352,11 @@ export function DashboardShell({ projectId }: { projectId: string }) {
         <button
           type="button"
           onClick={handleReanalyze}
-          disabled={reanalyzing}
+          disabled={reanalyzing || project.analysisStatus === "running"}
           className="flex w-full items-center gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-60"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${reanalyzing ? "animate-spin" : ""}`} />
-          {reanalyzing ? "Re-analysing…" : "Re-analyse Repo"}
+          {reanalyzing || project.analysisStatus === "running" ? "Re-analysing…" : "Re-analyse Repo"}
         </button>
         <div className="flex items-center gap-1.5">
           <button
@@ -410,7 +440,7 @@ export function DashboardShell({ projectId }: { projectId: string }) {
               <Search className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Search repo…</span>
               <kbd className="hidden rounded border border-[var(--border-default)] bg-[var(--bg-subtle)] px-1 font-mono text-[10px] sm:inline">
-                ⌘K
+                ⌘K / Ctrl K
               </kbd>
             </button>
             {aiStatus && (
@@ -430,12 +460,26 @@ export function DashboardShell({ projectId }: { projectId: string }) {
                 {aiStatus.configured ? `${aiStatus.provider}` : "Static Mode"}
               </span>
             )}
+            <AccountMenu name={user.name} githubLogin={user.githubLogin} image={user.image} />
           </div>
         </header>
 
         {error && (
           <div className="px-4 pt-3">
             <ErrorBanner error={error} onRetry={loadProject} />
+          </div>
+        )}
+
+        {project.analysisStatus === "running" && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-center gap-2 border-b border-blue-500/20 bg-blue-500/5 px-4 py-2.5 text-xs text-[var(--text-secondary)]"
+          >
+            <Loader2 className="h-4 w-4 shrink-0 animate-spin text-blue-500" />
+            <span>
+              Re-analysis is in progress. Your previous successful results remain available until the new snapshot is ready.
+            </span>
           </div>
         )}
 

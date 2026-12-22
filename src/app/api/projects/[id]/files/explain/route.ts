@@ -5,6 +5,9 @@ import { generateFileExplanation } from "@/lib/ai/provider";
 import { errorToResponse } from "@/lib/apiHelpers";
 import { safeJsonParse } from "@/lib/utils";
 import type { ImportRef } from "@/lib/types";
+import { requireProjectAccess } from "@/lib/authz";
+
+export const maxDuration = 120;
 
 const schema = z.object({
   path: z.string().min(1),
@@ -18,6 +21,8 @@ export async function POST(
 ) {
   try {
     const { id } = await context.params;
+    const access = await requireProjectAccess(id);
+    if (!access.ok) return access.response;
     const body = await req.json().catch(() => null);
     const parsed = schema.safeParse(body);
     if (!parsed.success) {

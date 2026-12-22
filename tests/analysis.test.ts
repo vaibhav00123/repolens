@@ -10,6 +10,7 @@ import { parsePythonFile } from "@/lib/analysis/parsers/pythonParser";
 import { parseJavaFile } from "@/lib/analysis/parsers/javaParser";
 import { resolveAllDependencies } from "@/lib/analysis/dependencyResolver";
 import { detectOutdatedDocReferences } from "@/lib/analysis/setupAndDocs";
+import { detectCodeFlows } from "@/lib/analysis/flowTracer";
 
 describe("Exclusions & Language Detection", () => {
   it("detects languages and applies exclusion rules accurately", () => {
@@ -475,5 +476,444 @@ describe("Dependency Resolution & Outdated Docs Check", () => {
     expect(issues.some((i) => i.kind === "missing_path" && i.referencedValue === "src/real.ts")).toBe(false);
     expect(issues.some((i) => i.kind === "missing_script" && i.referencedValue === "npm run ghost")).toBe(true);
     expect(issues.some((i) => i.kind === "missing_script" && i.referencedValue === "npm run dev")).toBe(false);
+  });
+});
+
+
+describe("Function-level code flow tracing", () => {
+  it("traces imported functions that are actually called across files", () => {
+    const files = [
+      {
+        path: "frontend/login.ts",
+        name: "login.ts",
+        category: "frontend" as const,
+        language: "TypeScript",
+        content: [
+          'import { createSession as submit } from "../services/session";',
+          "export function handleLogin() {",
+          "  return submit();",
+          "}",
+        ].join("\n"),
+        imports: [{
+          specifier: "../services/session",
+          names: ["createSession"],
+          localNames: ["submit"],
+          line: 1,
+          resolvedPath: "services/session.ts",
+        }],
+        symbols: [{
+          name: "handleLogin",
+          kind: "function" as const,
+          startLine: 2,
+          endLine: 4,
+          exported: true,
+        }],
+        apiEndpoints: [],
+      },
+      {
+        path: "services/session.ts",
+        name: "session.ts",
+        category: "service" as const,
+        language: "TypeScript",
+        content: [
+          'import { persistSession } from "./sessionStore";',
+          "export function createSession() {",
+          "  return persistSession();",
+          "}",
+        ].join("\n"),
+        imports: [{
+          specifier: "./sessionStore",
+          names: ["persistSession"],
+          localNames: ["persistSession"],
+          line: 1,
+          resolvedPath: "services/sessionStore.ts",
+        }],
+        symbols: [{
+          name: "createSession",
+          kind: "function" as const,
+          startLine: 2,
+          endLine: 4,
+          exported: true,
+        }],
+        apiEndpoints: [],
+      },
+      {
+        path: "services/sessionStore.ts",
+        name: "sessionStore.ts",
+        category: "service" as const,
+        language: "TypeScript",
+        content: [
+          "export function persistSession() {",
+          "  return true;",
+          "}",
+        ].join("\n"),
+        imports: [],
+        symbols: [{
+          name: "persistSession",
+          kind: "function" as const,
+          startLine: 1,
+          endLine: 3,
+          exported: true,
+        }],
+        apiEndpoints: [],
+      },
+    ];
+
+    const flows = detectCodeFlows(files, [], []);
+    expect(flows).toHaveLength(1);
+    expect(flows[0].steps.map((step) => step.symbolName)).toEqual([
+      "handleLogin",
+      "createSession",
+      "persistSession",
+    ]);
+    expect(flows[0].confidence).toBe("verified");
+  });
+
+  it("does not invent a flow when an imported module is never called", () => {
+    const files = [
+      {
+        path: "frontend/login.ts",
+        name: "login.ts",
+        category: "frontend" as const,
+        language: "TypeScript",
+        content: [
+          'import { createSession } from "../services/session";',
+          "export function handleLogin() {",
+          '  return "ready";',
+          "}",
+        ].join("\n"),
+        imports: [{
+          specifier: "../services/session",
+          names: ["createSession"],
+          localNames: ["createSession"],
+          line: 1,
+          resolvedPath: "services/session.ts",
+        }],
+        symbols: [{
+          name: "handleLogin",
+          kind: "function" as const,
+          startLine: 2,
+          endLine: 4,
+          exported: true,
+        }],
+        apiEndpoints: [],
+      },
+      {
+        path: "services/session.ts",
+        name: "session.ts",
+        category: "service" as const,
+        language: "TypeScript",
+        content: "export function createSession() { return true; }",
+        imports: [],
+        symbols: [{
+          name: "createSession",
+          kind: "function" as const,
+          startLine: 1,
+          endLine: 1,
+          exported: true,
+        }],
+        apiEndpoints: [],
+      },
+    ];
+
+    expect(detectCodeFlows(files, [], [])).toEqual([]);
+  });
+
+  it("joins a matched frontend API request to its backend handler and service call", () => {
+    const files = [
+      {
+        path: "frontend/client.ts",
+        name: "client.ts",
+        category: "frontend" as const,
+        language: "TypeScript",
+        content: [
+          "export function submitLogin() {",
+          '  return fetch("/api/login", { method: "POST" });',
+          "}",
+        ].join("\n"),
+        imports: [],
+        symbols: [{
+          name: "submitLogin",
+          kind: "function" as const,
+          startLine: 1,
+          endLine: 3,
+          exported: true,
+        }],
+        apiEndpoints: [],
+      },
+      {
+        path: "backend/authController.ts",
+        name: "authController.ts",
+        category: "controller" as const,
+        language: "TypeScript",
+        content: [
+          'import { loginService } from "../services/auth";',
+          "export function loginController() {",
+          "  return loginService();",
+          "}",
+        ].join("\n"),
+        imports: [{
+          specifier: "../services/auth",
+          names: ["loginService"],
+          localNames: ["loginService"],
+          line: 1,
+          resolvedPath: "backend/services/auth.ts",
+        }],
+        symbols: [{
+          name: "loginController",
+          kind: "function" as const,
+          startLine: 2,
+          endLine: 4,
+          exported: true,
+        }],
+        apiEndpoints: [],
+      },
+      {
+        path: "backend/services/auth.ts",
+        name: "auth.ts",
+        category: "service" as const,
+        language: "TypeScript",
+        content: "export function loginService() { return true; }",
+        imports: [],
+        symbols: [{
+          name: "loginService",
+          kind: "function" as const,
+          startLine: 1,
+          endLine: 1,
+          exported: true,
+        }],
+        apiEndpoints: [],
+      },
+    ];
+
+    const dependency = {
+      sourcePath: "frontend/client.ts",
+      targetPath: "backend/authController.ts",
+      targetExternal: null,
+      kind: "api_call" as const,
+      evidence: "POST /api/login → POST /api/login",
+      line: 2,
+      confidence: "verified" as const,
+      symbolNames: ["loginController"],
+    };
+    const routes = [{
+      method: "POST",
+      fullPath: "/api/login",
+      filePath: "backend/authController.ts",
+      handler: "loginController",
+      line: 2,
+    }];
+
+    const flows = detectCodeFlows(files, [dependency], routes);
+    expect(flows).toHaveLength(1);
+    expect(flows[0].steps.map((step) => step.symbolName)).toEqual([
+      "submitLogin",
+      "loginController",
+      "loginService",
+    ]);
+  });
+
+  it("labels frontend application entry points as client-side in API flows", () => {
+    const files = [
+      {
+        path: "frontend/app.js",
+        name: "app.js",
+        category: "entry" as const,
+        language: "JavaScript",
+        content: [
+          "export function sendChat() {",
+          '  return fetch("/health");',
+          "}",
+        ].join("\n"),
+        imports: [],
+        symbols: [{
+          name: "sendChat",
+          kind: "function" as const,
+          startLine: 1,
+          endLine: 3,
+          exported: true,
+        }],
+        apiEndpoints: [],
+      },
+      {
+        path: "backend/routes/health.js",
+        name: "health.js",
+        category: "api" as const,
+        language: "JavaScript",
+        content: "export function healthHandler() { return { ok: true }; }",
+        imports: [],
+        symbols: [{
+          name: "healthHandler",
+          kind: "function" as const,
+          startLine: 1,
+          endLine: 1,
+          exported: true,
+        }],
+        apiEndpoints: [],
+      },
+    ];
+
+    const dependency = {
+      sourcePath: "frontend/app.js",
+      targetPath: "backend/routes/health.js",
+      targetExternal: null,
+      kind: "api_call" as const,
+      evidence: "GET /health",
+      line: 2,
+      confidence: "verified" as const,
+      symbolNames: ["healthHandler"],
+    };
+    const routes = [{
+      method: "GET",
+      fullPath: "/health",
+      filePath: "backend/routes/health.js",
+      handler: "healthHandler",
+      line: 1,
+    }];
+
+    const flows = detectCodeFlows(files, [dependency], routes);
+    expect(flows).toHaveLength(1);
+    expect(flows[0].steps.map((step) => step.role)).toEqual([
+      "UI / Client Entry",
+      "API Route",
+    ]);
+  });
+});
+
+
+describe("Python and Java function call flow tracing", () => {
+  it("traces a Python imported function call", () => {
+    const files = [
+      {
+        path: "app/routes/login.py",
+        name: "login.py",
+        category: "frontend" as const,
+        language: "Python",
+        content: [
+          "from app.services.session import create_session as submit",
+          "def handle_login():",
+          "    return submit()",
+        ].join("\n"),
+        imports: [{
+          specifier: "app.services.session",
+          names: ["create_session"],
+          localNames: ["submit"],
+          line: 1,
+          resolvedPath: "app/services/session.py",
+        }],
+        symbols: [{
+          name: "handle_login",
+          kind: "function" as const,
+          startLine: 2,
+          endLine: 3,
+          exported: true,
+        }],
+        apiEndpoints: [],
+      },
+      {
+        path: "app/services/session.py",
+        name: "session.py",
+        category: "service" as const,
+        language: "Python",
+        content: "def create_session():\n    return True",
+        imports: [],
+        symbols: [{
+          name: "create_session",
+          kind: "function" as const,
+          startLine: 1,
+          endLine: 2,
+          exported: true,
+        }],
+        apiEndpoints: [],
+      },
+    ];
+
+    const flows = detectCodeFlows(files, [], []);
+    expect(flows).toHaveLength(1);
+    expect(flows[0].steps.map((step) => step.symbolName)).toEqual([
+      "handle_login",
+      "create_session",
+    ]);
+  });
+
+  it("traces a Java class method invocation through an imported class", () => {
+    const files = [
+      {
+        path: "src/LoginController.java",
+        name: "LoginController.java",
+        category: "frontend" as const,
+        language: "Java",
+        content: [
+          "import com.demo.AuthService;",
+          "public class LoginController {",
+          "  public void login() {",
+          "    AuthService.authenticate();",
+          "  }",
+          "}",
+        ].join("\n"),
+        imports: [{
+          specifier: "com.demo.AuthService",
+          names: ["AuthService"],
+          line: 1,
+          resolvedPath: "src/AuthService.java",
+        }],
+        symbols: [
+          {
+            name: "LoginController",
+            kind: "class" as const,
+            startLine: 2,
+            endLine: 6,
+            exported: true,
+          },
+          {
+            name: "login",
+            kind: "method" as const,
+            startLine: 3,
+            endLine: 5,
+            exported: true,
+            parentName: "LoginController",
+          },
+        ],
+        apiEndpoints: [],
+      },
+      {
+        path: "src/AuthService.java",
+        name: "AuthService.java",
+        category: "service" as const,
+        language: "Java",
+        content: [
+          "package com.demo;",
+          "public class AuthService {",
+          "  public void authenticate() {}",
+          "}",
+        ].join("\n"),
+        imports: [],
+        symbols: [
+          {
+            name: "AuthService",
+            kind: "class" as const,
+            startLine: 2,
+            endLine: 4,
+            exported: true,
+          },
+          {
+            name: "authenticate",
+            kind: "method" as const,
+            startLine: 3,
+            endLine: 3,
+            exported: true,
+            parentName: "AuthService",
+          },
+        ],
+        apiEndpoints: [],
+      },
+    ];
+
+    const flows = detectCodeFlows(files, [], []);
+    expect(flows).toHaveLength(1);
+    expect(flows[0].steps.map((step) => step.symbolName)).toEqual([
+      "login",
+      "authenticate",
+    ]);
   });
 });

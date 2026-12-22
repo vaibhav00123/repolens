@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { computeFileImpact } from "@/lib/impact";
 import { errorToResponse } from "@/lib/apiHelpers";
+import { requireProjectAccess } from "@/lib/authz";
 
 export async function GET(
   req: Request,
@@ -8,6 +9,8 @@ export async function GET(
 ) {
   try {
     const { id } = await context.params;
+    const access = await requireProjectAccess(id);
+    if (!access.ok) return access.response;
     const filePath = new URL(req.url).searchParams.get("path")?.trim();
     if (!filePath) {
       return NextResponse.json(

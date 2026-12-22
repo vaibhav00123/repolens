@@ -5,6 +5,9 @@ import { retrieveRelevantChunks, verifyCitations } from "@/lib/retrieval";
 import { generateRepoAnswer } from "@/lib/ai/provider";
 import { errorToResponse } from "@/lib/apiHelpers";
 import { truncate } from "@/lib/utils";
+import { requireProjectAccess } from "@/lib/authz";
+
+export const maxDuration = 120;
 
 const schema = z.object({
   question: z.string().min(1).max(2000),
@@ -17,6 +20,8 @@ export async function POST(
 ) {
   try {
     const { id } = await context.params;
+    const access = await requireProjectAccess(id);
+    if (!access.ok) return access.response;
     const raw = await req.json().catch(() => null);
     const parsed = schema.safeParse(raw);
     if (!parsed.success) {
@@ -58,7 +63,7 @@ export async function POST(
     // Load prior history scoped strictly to this conversation & project
     const historyRows = await prisma.message.findMany({
       where: { conversationId, projectId: id },
-      orderBy: { createdAt: "asc" },
+      orderBy: { createdAt: "desc" },
       take: 10,
       select: { role: true, content: true },
     });
@@ -80,7 +85,7 @@ export async function POST(
     const answer = await generateRepoAnswer({
       projectName: project.name,
       question: parsed.data.question.trim(),
-      history: historyRows.map((m) => ({
+      history: [...historyRows].reverse().map((m) => ({
         role: m.role === "assistant" ? "assistant" : "user",
         content: m.content,
       })),
@@ -88,7 +93,7 @@ export async function POST(
     });
 
     // Verify all citations against real indexed files/lines in SQLite
-    const verifiedSources = await verifyCitations(id, answer.rawCitations);
+    const verifiedSources = await verifyCitations(id, answer.rawCitations, chunks);
 
     const assistantMsg = await prisma.message.create({
       data: {
@@ -98,7 +103,7 @@ export async function POST(
         content: answer.content,
         sourcesJson: JSON.stringify(verifiedSources),
         aiProvider: answer.providerUsed,
-        isVerified: chunks.length > 0,
+        isVerified: verifiedSources.length > 0,
       },
     });
 
