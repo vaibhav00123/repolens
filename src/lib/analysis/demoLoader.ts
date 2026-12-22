@@ -32,8 +32,9 @@ export async function loadDemoFixtureFiles(): Promise<RawRepoFile[]> {
  * Ensures the TaskPulse demo project exists and has been genuinely analyzed
  * by the real RepoLens static analysis pipeline (zero hardcoded analysis data).
  */
-export async function ensureDemoProject(forceReanalyze = false): Promise<string> {
-  const existing = await prisma.project.findUnique({ where: { slug: DEMO_SLUG } });
+export async function ensureDemoProject(forceReanalyze = false, userId?: string): Promise<string> {
+  const slug = userId ? `${DEMO_SLUG}-${userId}` : DEMO_SLUG;
+  const existing = await prisma.project.findUnique({ where: { slug } });
   if (existing && existing.analysisStatus === "completed" && !forceReanalyze) {
     return existing.id;
   }
@@ -42,7 +43,8 @@ export async function ensureDemoProject(forceReanalyze = false): Promise<string>
     existing ??
     (await prisma.project.create({
       data: {
-        slug: DEMO_SLUG,
+        slug,
+        userId: userId ?? null,
         name: "TaskPulse (Demo)",
         sourceType: "DEMO",
         repoUrl: null,
