@@ -464,7 +464,7 @@ export async function generateFileExplanation(input: {
   sources: SourceCitation[];
 }> {
   const status = getAIProviderStatus();
-  const lines = input.content.split(/\\r?\\n/);
+  const lines = input.content.split(/\r?\n/);
   const sLine = input.startLine
     ? Math.min(lines.length, Math.max(1, input.startLine))
     : 1;
