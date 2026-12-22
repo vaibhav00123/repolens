@@ -5,6 +5,7 @@ import { generateFileExplanation } from "@/lib/ai/provider";
 import { errorToResponse } from "@/lib/apiHelpers";
 import { safeJsonParse } from "@/lib/utils";
 import type { ImportRef } from "@/lib/types";
+import { requireProjectAccess } from "@/lib/authz";
 
 export const maxDuration = 120;
 
