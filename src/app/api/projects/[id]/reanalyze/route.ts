@@ -6,10 +6,20 @@ import { runAnalysisPipeline } from "@/lib/analysis/pipeline";
 import { errorToResponse } from "@/lib/apiHelpers";
 import { RepoLensError } from "@/lib/types";
 
+export const maxDuration = 300;
+
 export async function POST(
   _req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
+  let lockedProject: {
+    id: string;
+    previousStatus: string;
+    previousErrorMessage: string | null;
+    previousErrorCode: string | null;
+  } | null = null;
+  let pipelineStarted = false;
+
   try {
     const { id } = await context.params;
     const project = await prisma.project.findUnique({ where: { id } });
@@ -25,8 +35,19 @@ export async function POST(
       );
     }
 
-    // Prevent concurrent duplicate analysis jobs
-    if (project.analysisStatus === "running") {
+    // Atomically claim the project so two requests cannot start overlapping runs.
+    const claim = await prisma.project.updateMany({
+      where: {
+        id: project.id,
+        analysisStatus: { not: "running" },
+      },
+      data: {
+        analysisStatus: "running",
+        errorMessage: null,
+        errorCode: null,
+      },
+    });
+    if (claim.count !== 1) {
       throw new RepoLensError(
         {
           code: "ANALYSIS_IN_PROGRESS",
@@ -37,8 +58,15 @@ export async function POST(
         409
       );
     }
+    lockedProject = {
+      id: project.id,
+      previousStatus: project.analysisStatus,
+      previousErrorMessage: project.errorMessage,
+      previousErrorCode: project.errorCode,
+    };
 
     if (project.sourceType === "DEMO") {
+      pipelineStarted = true;
       await ensureDemoProject(true);
       return NextResponse.json({ projectId: project.id, status: "completed" });
     }
@@ -56,6 +84,7 @@ export async function POST(
           progressMessage: "Re-fetching repository from GitHub…",
         },
       });
+      pipelineStarted = true;
       await runAnalysisPipeline({
         projectId: project.id,
         projectName: project.name,
@@ -86,6 +115,7 @@ export async function POST(
       },
     });
 
+    pipelineStarted = true;
     await runAnalysisPipeline({
       projectId: project.id,
       projectName: project.name,
@@ -100,6 +130,16 @@ export async function POST(
 
     return NextResponse.json({ projectId: project.id, runId: run.id, status: "completed" });
   } catch (err) {
+    if (lockedProject && !pipelineStarted) {
+      await prisma.project.updateMany({
+        where: { id: lockedProject.id, analysisStatus: "running" },
+        data: {
+          analysisStatus: lockedProject.previousStatus,
+          errorMessage: lockedProject.previousErrorMessage,
+          errorCode: lockedProject.previousErrorCode,
+        },
+      }).catch(() => {});
+    }
     return errorToResponse(err);
   }
 }
