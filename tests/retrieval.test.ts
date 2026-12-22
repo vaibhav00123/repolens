@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RetrievedChunk } from "@/lib/retrieval";
 import { getChunkEvidenceExcerpt } from "@/lib/retrieval";
-import { parseCitationsFromText } from "@/lib/ai/provider";
+import { getSourceExcerptWithinBudget, parseCitationsFromText } from "@/lib/ai/provider";
 
 function makeChunk(overrides: Partial<RetrievedChunk> = {}): RetrievedChunk {
   return {
@@ -86,4 +86,27 @@ describe("Retrieved evidence ranges and AI citation parsing", () => {
       [chunk]
     )).toEqual([]);
   });
+
+  it("keeps file-explanation citations inside the complete lines sent to the model", () => {
+    const lines = ["first line", "second line", "third line"];
+    const excerpt = getSourceExcerptWithinBudget(lines, 2, 3, 100);
+
+    expect(excerpt).toEqual({
+      content: "second line\\nthird line",
+      startLine: 2,
+      endLine: 3,
+    });
+  });
+
+  it("excludes a partial final line when a file explanation reaches its character budget", () => {
+    const lines = ["A".repeat(1700), "B".repeat(200), "third line"];
+    const excerpt = getSourceExcerptWithinBudget(lines, 1, 3, 1800);
+
+    expect(excerpt).toEqual({
+      content: "A".repeat(1700),
+      startLine: 1,
+      endLine: 1,
+    });
+  });
+
 });
