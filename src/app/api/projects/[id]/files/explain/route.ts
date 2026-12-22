@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+export const maxDuration = 120;
+
 import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { generateFileExplanation } from "@/lib/ai/provider";
