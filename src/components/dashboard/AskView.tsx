@@ -370,13 +370,18 @@ export function AskView({
             )}
 
             {sending && (
-              <div className="flex items-center gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3 text-xs text-[var(--text-muted)]">
+              <div role="status" aria-live="polite" className="flex items-center gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3 text-xs text-[var(--text-muted)]">
                 <Loader2 className="h-4 w-4 animate-spin text-blue-500" />
                 Retrieving repository evidence…
               </div>
             )}
 
-            {error && <ErrorBanner error={error} />}
+            {error && (
+              <ErrorBanner
+                error={error}
+                onRetry={question.trim() ? () => submitQuestion(question) : loadConversations}
+              />
+            )}
             <div ref={bottomRef} />
           </div>
         </div>
