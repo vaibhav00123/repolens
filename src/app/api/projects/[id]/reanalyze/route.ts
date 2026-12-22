@@ -60,7 +60,7 @@ export async function POST(
 
     if (project.sourceType === "DEMO") {
       pipelineStarted = true;
-      await ensureDemoProject(true);
+      await ensureDemoProject(true, project.userId ?? undefined);
       return NextResponse.json({ projectId: project.id, status: "completed" });
     }
 
