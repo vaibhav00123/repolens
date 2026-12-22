@@ -4,6 +4,7 @@ import { buildArchitectureGraph } from "@/lib/analysis/architectureBuilder";
 import { errorToResponse } from "@/lib/apiHelpers";
 import { safeJsonParse } from "@/lib/utils";
 import type { ApiEndpointRef, ConfidenceLevel, DependencyKind, FileCategory } from "@/lib/types";
+import { requireProjectAccess } from "@/lib/authz";
 
 export async function GET(
   req: Request,
