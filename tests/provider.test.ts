@@ -134,7 +134,7 @@ describe("AI provider request reliability", () => {
       filePath: "src/auth.ts",
       language: "TypeScript",
       category: "service",
-      content: "export function authenticate() {\\n  return true;\\n}",
+      content: "export function authenticate() {\n  return true;\n}",
       symbols: [{
         name: "authenticate",
         kind: "function",
