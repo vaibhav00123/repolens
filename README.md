@@ -4,7 +4,7 @@
 >
 > Turn unfamiliar repositories into interactive architecture maps, understandable documentation, and searchable engineering knowledge.
 
-RepoLens is a full-stack codebase understanding platform built with **Next.js (App Router)**, **TypeScript**, **Tailwind CSS**, **Prisma + SQLite**, **React Flow**, **Mermaid**, and **Highlight.js**. It performs deterministic static code analysis first—never executing imported repository code—and layers optional, provider-independent AI synthesis strictly grounded in verified repository evidence.
+RepoLens is a full-stack codebase understanding platform built with **Next.js (App Router)**, **TypeScript**, **Tailwind CSS**, **Prisma + PostgreSQL (Neon)**, **React Flow**, **Mermaid**, and **Highlight.js**. It performs deterministic static code analysis first—never executing imported repository code—and layers optional, provider-independent AI synthesis strictly grounded in verified repository evidence.
 
 ---
 
@@ -48,7 +48,7 @@ RepoLens is a full-stack codebase understanding platform built with **Next.js (A
 ├── fixtures/
 │   └── taskpulse/                 # Real full-stack demo repository (React + Express + Prisma)
 ├── prisma/
-│   ├── schema.prisma              # SQLite schema (Project, AnalysisRun, RepositoryFile, Symbol, Dependency, CodeChunk, CodeFlow, Conversation, Message, GeneratedDoc)
+│   ├── schema.prisma              # PostgreSQL schema (Project, AnalysisRun, RepositoryFile, Symbol, Dependency, CodeChunk, CodeFlow, Conversation, Message, GeneratedDoc)
 │   └── seed.ts                    # Runs the real RepoLens analyzer against fixtures/taskpulse
 ├── src/
 │   ├── app/
@@ -93,7 +93,7 @@ RepoLens is a full-stack codebase understanding platform built with **Next.js (A
 │       └── utils.ts
 ├── tests/
 │   ├── analysis.test.ts           # Unit tests: exclusions, TS/Python/Java parsers, API matching, outdated docs
-│   ├── integration.test.ts        # End-to-end tests: SQLite pipeline, isolation, redaction, impact, citations
+│   ├── integration.test.ts        # End-to-end tests: database pipeline, isolation, redaction, impact, citations
 │   └── security.test.ts           # Unit tests: URL/SSRF validation, zip-slip blocking, secret redaction
 ├── .env.example                   # Environment variable template (names only)
 ├── next.config.ts
@@ -122,11 +122,14 @@ npm install
 cp .env.example .env
 ```
 
-The default `.env` requires only:
+RepoLens uses PostgreSQL (the Prisma provider cannot be switched by env var, so local development uses Postgres too — the easiest route is a free [Neon](https://neon.tech) project, ideally a separate dev branch so local experiments never touch production data). The default `.env` requires:
 
 ```env
-DATABASE_URL="file:./dev.db"
+DATABASE_URL="postgresql://user:password@ep-xxxx-pooler.region.aws.neon.tech/repolens?sslmode=require"
+DIRECT_URL="postgresql://user:password@ep-xxxx.region.aws.neon.tech/repolens?sslmode=require"
 ```
+
+`DATABASE_URL` is the pooled connection (host contains `-pooler`); `DIRECT_URL` is the same database without `-pooler`, used by Prisma for schema changes. See `.env.example` for the full template and `docs/DEPLOYMENT.md` for the Vercel + Neon production walkthrough.
 
 ### 3. Initialize Database & Seed Demo Project
 
@@ -157,13 +160,13 @@ npm run start
 
 ## Database Schema & Migrations
 
-RepoLens uses **Prisma ORM** with **SQLite** (`prisma/schema.prisma`).
+RepoLens uses **Prisma ORM** with **PostgreSQL** (`prisma/schema.prisma`), hosted on Neon in production. The schema uses only portable scalar types (`String`, `Int`, `Boolean`, `DateTime`), so no model changes were needed for the move from SQLite.
 
 - Apply schema locally: `npm run db:push`
 - Create/apply tracked migrations: `npm run db:migrate`
 - Regenerate Prisma client after schema changes: `npm run db:generate`
 
-For production multi-user deployments, swap the Prisma `datasource db` provider to `postgresql`, set `DATABASE_URL` to your Postgres connection string, and run `npx prisma migrate deploy`.
+For a fresh database (local dev branch or production), create the tables once with `npx prisma db push` using `DIRECT_URL`. There are no tracked migration files yet; when schema changes need to roll out to an existing production database, switch to `prisma migrate dev` / `prisma migrate deploy`. Full production steps: `docs/DEPLOYMENT.md`.
 
 ---
 
@@ -244,10 +247,9 @@ Existing local projects created before GitHub sign-in have no owner. To preserve
 ### Environment template
 Copy `.env.example` to `.env` and fill in private values. Keep `.env` local and untracked.
 
+
 ## Deployment
 
-1. Provision a Node.js `>= 20` host (Railway, Render, Fly.io, VPS, or Docker).
-2. Set `DATABASE_URL`, `AUTH_SECRET`, GitHub OAuth credentials, and any AI provider variables. Use PostgreSQL for multi-instance/serverless production since SQLite requires persistent local disk.
-3. Run `npm ci && npm run build`.
-4. Run `npx prisma db push` (or `npx prisma migrate deploy` for tracked migrations) and optionally `npm run db:seed`.
-5. Start with `npm run start`.
+Production runs on **Vercel + Neon PostgreSQL**. The step-by-step walkthrough — Neon project, Vercel import, every environment variable, the production GitHub OAuth callback, and the one-time `prisma db push` — is in [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
+
+Note: `npm test` includes integration tests that write to the database in `DATABASE_URL`, so point local tests at a Neon **dev branch**, never at production.
