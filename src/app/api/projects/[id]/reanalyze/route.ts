@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { ensureDemoProject } from "@/lib/analysis/demoLoader";
 import { fetchPublicGitHubRepo } from "@/lib/ingestion/githubFetcher";
 import { runAnalysisPipeline } from "@/lib/analysis/pipeline";
+import { claimProjectAnalysis } from "@/lib/analysis/runLock";
 import { errorToResponse } from "@/lib/apiHelpers";
 import { RepoLensError } from "@/lib/types";
 
@@ -36,18 +37,8 @@ export async function POST(
     }
 
     // Atomically claim the project so two requests cannot start overlapping runs.
-    const claim = await prisma.project.updateMany({
-      where: {
-        id: project.id,
-        analysisStatus: { not: "running" },
-      },
-      data: {
-        analysisStatus: "running",
-        errorMessage: null,
-        errorCode: null,
-      },
-    });
-    if (claim.count !== 1) {
+    const claimed = await claimProjectAnalysis(project.id);
+    if (!claimed) {
       throw new RepoLensError(
         {
           code: "ANALYSIS_IN_PROGRESS",
