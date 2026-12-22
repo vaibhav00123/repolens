@@ -402,241 +402,241 @@ export async function runAnalysisPipeline(input: RunPipelineInput): Promise<void
     // fails, SQLite rolls back the deletes and the previous successful snapshot remains.
     await prisma.$transaction(
       async (tx) => {
-      // Clear previous analysis artifacts for idempotent reanalysis
-      await tx.codeChunk.deleteMany({ where: { projectId } });
-      await tx.dependency.deleteMany({ where: { projectId } });
-      await tx.symbol.deleteMany({ where: { projectId } });
-      await tx.codeFlow.deleteMany({ where: { projectId } });
-      await tx.repositoryFile.deleteMany({ where: { projectId } });
-  
-      // Persist RepositoryFiles and map path -> fileId
-      const pathToFileId = new Map<string, string>();
-      for (const f of accepted) {
-        const parsed = parsedMap.get(f.path)!;
-        const created = await tx.repositoryFile.create({
-          data: {
-            projectId,
-            path: f.path,
-            name: f.name,
-            folder: f.folder,
-            extension: f.extension,
-            language: f.language,
-            size: f.size,
-            lineCount: f.lineCount,
-            content: f.content,
-            isBinary: false,
-            isSensitive: f.isSensitive || f.wasRedacted,
-            isImportant: f.isImportant,
-            category: f.category,
-            analysisStatus: f.wasRedacted ? "redacted" : parsed.analysisStatus,
-            parseNotes: parsed.parseNotes ?? null,
-            importsJson: JSON.stringify(parsed.imports),
-            exportsJson: JSON.stringify(parsed.exports),
-            apiEndpointsJson: JSON.stringify(parsed.apiEndpoints),
-            envVarsJson: JSON.stringify(parsed.envVars),
-          },
-        });
-        pathToFileId.set(f.path, created.id);
-      }
-  
-      // Batch insert Symbols
-      const symbolRows: Array<{
-        projectId: string;
-        fileId: string;
-        name: string;
-        kind: string;
-        signature: string | null;
-        startLine: number;
-        endLine: number;
-        exported: boolean;
-        parentName: string | null;
-        docComment: string | null;
-      }> = [];
-  
-      for (const f of accepted) {
-        const fileId = pathToFileId.get(f.path)!;
-        const parsed = parsedMap.get(f.path)!;
-        for (const s of parsed.symbols) {
-          symbolRows.push({
-            projectId,
-            fileId,
-            name: s.name,
-            kind: s.kind,
-            signature: s.signature ?? null,
-            startLine: s.startLine,
-            endLine: Math.max(s.startLine, s.endLine),
-            exported: s.exported,
-            parentName: s.parentName ?? null,
-            docComment: s.docComment ?? null,
+        // Clear previous analysis artifacts for idempotent reanalysis
+        await tx.codeChunk.deleteMany({ where: { projectId } });
+        await tx.dependency.deleteMany({ where: { projectId } });
+        await tx.symbol.deleteMany({ where: { projectId } });
+        await tx.codeFlow.deleteMany({ where: { projectId } });
+        await tx.repositoryFile.deleteMany({ where: { projectId } });
+    
+        // Persist RepositoryFiles and map path -> fileId
+        const pathToFileId = new Map<string, string>();
+        for (const f of accepted) {
+          const parsed = parsedMap.get(f.path)!;
+          const created = await tx.repositoryFile.create({
+            data: {
+              projectId,
+              path: f.path,
+              name: f.name,
+              folder: f.folder,
+              extension: f.extension,
+              language: f.language,
+              size: f.size,
+              lineCount: f.lineCount,
+              content: f.content,
+              isBinary: false,
+              isSensitive: f.isSensitive || f.wasRedacted,
+              isImportant: f.isImportant,
+              category: f.category,
+              analysisStatus: f.wasRedacted ? "redacted" : parsed.analysisStatus,
+              parseNotes: parsed.parseNotes ?? null,
+              importsJson: JSON.stringify(parsed.imports),
+              exportsJson: JSON.stringify(parsed.exports),
+              apiEndpointsJson: JSON.stringify(parsed.apiEndpoints),
+              envVarsJson: JSON.stringify(parsed.envVars),
+            },
           });
+          pathToFileId.set(f.path, created.id);
         }
-      }
-      if (symbolRows.length > 0) {
-        await tx.symbol.createMany({ data: symbolRows });
-      }
-  
-      // Batch insert Dependencies
-      const depRows = dependencies
-        .filter((d) => pathToFileId.has(d.sourcePath))
-        .map((d) => ({
-          projectId,
-          sourceFileId: pathToFileId.get(d.sourcePath)!,
-          sourcePath: d.sourcePath,
-          targetFileId: d.targetPath ? pathToFileId.get(d.targetPath) ?? null : null,
-          targetPath: d.targetPath,
-          targetExternal: d.targetExternal,
-          kind: d.kind,
-          evidence: d.evidence,
-          line: d.line ?? null,
-          confidence: d.confidence,
-          symbolNamesJson: JSON.stringify(d.symbolNames),
-        }));
-      if (depRows.length > 0) {
-        await tx.dependency.createMany({ data: depRows });
-      }
-  
-      // Build CodeChunks for project-isolated retrieval (symbol-scoped + header/doc chunks)
-      const chunkRows: Array<{
-        projectId: string;
-        fileId: string;
-        path: string;
-        startLine: number;
-        endLine: number;
-        symbolName: string | null;
-        chunkType: string;
-        content: string;
-        keywords: string;
-      }> = [];
-  
-      for (const f of accepted) {
-        const fileId = pathToFileId.get(f.path)!;
-        const parsed = parsedMap.get(f.path)!;
-        const lines = f.content.split(/\r?\n/);
-  
-        // File header / config / docs chunk
-        const headerEnd = Math.min(lines.length, f.category === "docs" ? 120 : 60);
-        const headerText = lines.slice(0, headerEnd).join("\n").slice(0, 2600);
-        chunkRows.push({
-          projectId,
-          fileId,
-          path: f.path,
-          startLine: 1,
-          endLine: Math.max(1, headerEnd),
-          symbolName: null,
-          chunkType: f.category === "docs" ? "doc" : f.category === "config" ? "config" : "file_header",
-          content: headerText,
-          keywords: buildKeywords(
-            `${f.path} ${f.category} ${parsed.exports.join(" ")} ${parsed.apiEndpoints.map((e) => e.path).join(" ")} ${headerText.slice(0, 800)}`
-          ),
-        });
-  
-        // Symbol-scoped chunks (skip tiny symbols or huge files exceeding budget)
-        const topSymbols: ParsedSymbol[] = parsed.symbols
-          .filter((s) => ["function", "class", "component", "hook", "model", "endpoint"].includes(s.kind))
-          .slice(0, 20);
-        for (const s of topSymbols) {
-          const sLine = Math.max(1, s.startLine);
-          const eLine = Math.min(lines.length, Math.max(sLine, Math.min(s.endLine, sLine + 80)));
-          const snippet = lines.slice(sLine - 1, eLine).join("\n").slice(0, 2400);
-          if (!snippet.trim()) continue;
+    
+        // Batch insert Symbols
+        const symbolRows: Array<{
+          projectId: string;
+          fileId: string;
+          name: string;
+          kind: string;
+          signature: string | null;
+          startLine: number;
+          endLine: number;
+          exported: boolean;
+          parentName: string | null;
+          docComment: string | null;
+        }> = [];
+    
+        for (const f of accepted) {
+          const fileId = pathToFileId.get(f.path)!;
+          const parsed = parsedMap.get(f.path)!;
+          for (const s of parsed.symbols) {
+            symbolRows.push({
+              projectId,
+              fileId,
+              name: s.name,
+              kind: s.kind,
+              signature: s.signature ?? null,
+              startLine: s.startLine,
+              endLine: Math.max(s.startLine, s.endLine),
+              exported: s.exported,
+              parentName: s.parentName ?? null,
+              docComment: s.docComment ?? null,
+            });
+          }
+        }
+        if (symbolRows.length > 0) {
+          await tx.symbol.createMany({ data: symbolRows });
+        }
+    
+        // Batch insert Dependencies
+        const depRows = dependencies
+          .filter((d) => pathToFileId.has(d.sourcePath))
+          .map((d) => ({
+            projectId,
+            sourceFileId: pathToFileId.get(d.sourcePath)!,
+            sourcePath: d.sourcePath,
+            targetFileId: d.targetPath ? pathToFileId.get(d.targetPath) ?? null : null,
+            targetPath: d.targetPath,
+            targetExternal: d.targetExternal,
+            kind: d.kind,
+            evidence: d.evidence,
+            line: d.line ?? null,
+            confidence: d.confidence,
+            symbolNamesJson: JSON.stringify(d.symbolNames),
+          }));
+        if (depRows.length > 0) {
+          await tx.dependency.createMany({ data: depRows });
+        }
+    
+        // Build CodeChunks for project-isolated retrieval (symbol-scoped + header/doc chunks)
+        const chunkRows: Array<{
+          projectId: string;
+          fileId: string;
+          path: string;
+          startLine: number;
+          endLine: number;
+          symbolName: string | null;
+          chunkType: string;
+          content: string;
+          keywords: string;
+        }> = [];
+    
+        for (const f of accepted) {
+          const fileId = pathToFileId.get(f.path)!;
+          const parsed = parsedMap.get(f.path)!;
+          const lines = f.content.split(/\r?\n/);
+    
+          // File header / config / docs chunk
+          const headerEnd = Math.min(lines.length, f.category === "docs" ? 120 : 60);
+          const headerText = lines.slice(0, headerEnd).join("\n").slice(0, 2600);
           chunkRows.push({
             projectId,
             fileId,
             path: f.path,
-            startLine: sLine,
-            endLine: eLine,
-            symbolName: s.name,
-            chunkType: "symbol",
-            content: snippet,
-            keywords: buildKeywords(`${f.path} ${s.name} ${s.kind} ${s.docComment ?? ""} ${snippet.slice(0, 600)}`),
+            startLine: 1,
+            endLine: Math.max(1, headerEnd),
+            symbolName: null,
+            chunkType: f.category === "docs" ? "doc" : f.category === "config" ? "config" : "file_header",
+            content: headerText,
+            keywords: buildKeywords(
+              `${f.path} ${f.category} ${parsed.exports.join(" ")} ${parsed.apiEndpoints.map((e) => e.path).join(" ")} ${headerText.slice(0, 800)}`
+            ),
+          });
+    
+          // Symbol-scoped chunks (skip tiny symbols or huge files exceeding budget)
+          const topSymbols: ParsedSymbol[] = parsed.symbols
+            .filter((s) => ["function", "class", "component", "hook", "model", "endpoint"].includes(s.kind))
+            .slice(0, 20);
+          for (const s of topSymbols) {
+            const sLine = Math.max(1, s.startLine);
+            const eLine = Math.min(lines.length, Math.max(sLine, Math.min(s.endLine, sLine + 80)));
+            const snippet = lines.slice(sLine - 1, eLine).join("\n").slice(0, 2400);
+            if (!snippet.trim()) continue;
+            chunkRows.push({
+              projectId,
+              fileId,
+              path: f.path,
+              startLine: sLine,
+              endLine: eLine,
+              symbolName: s.name,
+              chunkType: "symbol",
+              content: snippet,
+              keywords: buildKeywords(`${f.path} ${s.name} ${s.kind} ${s.docComment ?? ""} ${snippet.slice(0, 600)}`),
+            });
+          }
+        }
+    
+        // Chunk insert in batches to stay under SQLite parameter limits
+        for (let i = 0; i < chunkRows.length; i += 100) {
+          await tx.codeChunk.createMany({ data: chunkRows.slice(i, i + 100) });
+        }
+    
+        // Persist CodeFlows
+        for (const flow of flows) {
+          await tx.codeFlow.create({
+            data: {
+              projectId,
+              slug: flow.slug,
+              category: flow.category,
+              title: flow.title,
+              description: flow.description,
+              entryFile: flow.entryFile,
+              confidence: flow.confidence,
+              stepsJson: JSON.stringify(flow.steps),
+              mermaidDiagram: flow.mermaidDiagram,
+            },
           });
         }
-      }
-  
-      // Chunk insert in batches to stay under SQLite parameter limits
-      for (let i = 0; i < chunkRows.length; i += 100) {
-        await tx.codeChunk.createMany({ data: chunkRows.slice(i, i + 100) });
-      }
-  
-      // Persist CodeFlows
-      for (const flow of flows) {
-        await tx.codeFlow.create({
+    
+        // Update Project metadata
+        const now = new Date();
+        await tx.project.update({
+          where: { id: projectId },
           data: {
-            projectId,
-            slug: flow.slug,
-            category: flow.category,
-            title: flow.title,
-            description: flow.description,
-            entryFile: flow.entryFile,
-            confidence: flow.confidence,
-            stepsJson: JSON.stringify(flow.steps),
-            mermaidDiagram: flow.mermaidDiagram,
+            commitHash: input.revision ?? undefined,
+            primaryLanguage,
+            description: input.repoDescription ?? frameworkInfo.description ?? null,
+            summary: summaries.summary,
+            architectureSummary: summaries.architectureSummary,
+            totalFiles: accepted.length,
+            totalFolders: folders.size,
+            totalLines,
+            excludedCount: excluded.length,
+            analysisStatus: "completed",
+            errorMessage: null,
+            errorCode: null,
+            frameworksJson: JSON.stringify(frameworkInfo.frameworks),
+            languagesJson: JSON.stringify(languages),
+            entryPointsJson: JSON.stringify(frameworkInfo.entryPoints),
+            dependenciesJson: JSON.stringify(frameworkInfo.dependencies),
+            configFilesJson: JSON.stringify(configFiles),
+            testDirsJson: JSON.stringify(Array.from(testDirs)),
+            docFilesJson: JSON.stringify(docFilesList),
+            excludedFilesJson: JSON.stringify(excluded.slice(0, 250)),
+            setupGuideJson: JSON.stringify(setupGuide),
+            docIssuesJson: JSON.stringify(docIssues),
+            metadataJson: JSON.stringify({
+              serverRoutes: resolvedServerRoutes,
+              externalServices: Array.from(allExternalServices),
+              symbolCount: symbolRows.length,
+              dependencyCount: depRows.length,
+              flowCount: flows.length,
+              docIssueCount: docIssues.length,
+              limits: {
+                maxFiles: LIMITS.maxFiles,
+                maxFileBytes: LIMITS.maxFileBytes,
+              },
+            }),
+            lastAnalyzedAt: now,
           },
         });
-      }
-  
-      // Update Project metadata
-      const now = new Date();
-      await tx.project.update({
-        where: { id: projectId },
-        data: {
-          commitHash: input.revision ?? undefined,
-          primaryLanguage,
-          description: input.repoDescription ?? frameworkInfo.description ?? null,
-          summary: summaries.summary,
-          architectureSummary: summaries.architectureSummary,
-          totalFiles: accepted.length,
-          totalFolders: folders.size,
-          totalLines,
-          excludedCount: excluded.length,
-          analysisStatus: "completed",
-          errorMessage: null,
-          errorCode: null,
-          frameworksJson: JSON.stringify(frameworkInfo.frameworks),
-          languagesJson: JSON.stringify(languages),
-          entryPointsJson: JSON.stringify(frameworkInfo.entryPoints),
-          dependenciesJson: JSON.stringify(frameworkInfo.dependencies),
-          configFilesJson: JSON.stringify(configFiles),
-          testDirsJson: JSON.stringify(Array.from(testDirs)),
-          docFilesJson: JSON.stringify(docFilesList),
-          excludedFilesJson: JSON.stringify(excluded.slice(0, 250)),
-          setupGuideJson: JSON.stringify(setupGuide),
-          docIssuesJson: JSON.stringify(docIssues),
-          metadataJson: JSON.stringify({
-            serverRoutes: resolvedServerRoutes,
-            externalServices: Array.from(allExternalServices),
-            symbolCount: symbolRows.length,
-            dependencyCount: depRows.length,
-            flowCount: flows.length,
-            docIssueCount: docIssues.length,
-            limits: {
-              maxFiles: LIMITS.maxFiles,
-              maxFileBytes: LIMITS.maxFileBytes,
-            },
-          }),
-          lastAnalyzedAt: now,
-        },
-      });
-  
-      // Stage 8: Completed
-      await tx.analysisRun.update({
-        where: { id: runId },
-        data: {
-          status: "completed",
-          stage: "completed",
-          stageIndex: TOTAL_STAGES,
-          totalStages: TOTAL_STAGES,
-          progressMessage: `Analysis completed: ${accepted.length} files, ${symbolRows.length} symbols, ${depRows.length} relationships, ${flows.length} flows.`,
-          statsJson: JSON.stringify({
-            files: accepted.length,
-            excluded: excluded.length,
-            symbols: symbolRows.length,
-            dependencies: depRows.length,
-            flows: flows.length,
-          }),
-          completedAt: now,
-        },
-      });
+    
+        // Stage 8: Completed
+        await tx.analysisRun.update({
+          where: { id: runId },
+          data: {
+            status: "completed",
+            stage: "completed",
+            stageIndex: TOTAL_STAGES,
+            totalStages: TOTAL_STAGES,
+            progressMessage: `Analysis completed: ${accepted.length} files, ${symbolRows.length} symbols, ${depRows.length} relationships, ${flows.length} flows.`,
+            statsJson: JSON.stringify({
+              files: accepted.length,
+              excluded: excluded.length,
+              symbols: symbolRows.length,
+              dependencies: depRows.length,
+              flows: flows.length,
+            }),
+            completedAt: now,
+          },
+        });
       },
       { maxWait: 10000, timeout: 180000 }
     );
