@@ -173,6 +173,7 @@ export function DashboardShell({ projectId }: { projectId: string }) {
       });
       const data = (await res.json().catch(() => ({}))) as { error?: ErrorDetail };
       if (!res.ok) {
+        await loadProject();
         setError(
           data.error ?? {
             code: "REANALYZE_FAILED",
@@ -181,18 +182,17 @@ export function DashboardShell({ projectId }: { projectId: string }) {
             retryable: true,
           }
         );
-        await loadProject();
         return;
       }
       await loadProject();
     } catch {
+      await loadProject();
       setError({
         code: "NETWORK_ERROR",
         message: "Failed to trigger reanalysis.",
         recoveryAction: "The previous analysis is still available. Check server connectivity and retry.",
         retryable: true,
       });
-      await loadProject();
     } finally {
       setReanalyzing(false);
     }
