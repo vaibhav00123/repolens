@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AIProviderError, fetchAIProviderJson, generateFileExplanation, generateRepoAnswer } from "@/lib/ai/provider";
+import { AIProviderError, fetchAIProviderJson, generateFileExplanation, generateRepoAnswer, getAIProviderStatus } from "@/lib/ai/provider";
 import type { RetrievedChunk } from "@/lib/retrieval";
 
 afterEach(() => {
@@ -8,6 +8,21 @@ afterEach(() => {
 });
 
 describe("AI provider request reliability", () => {
+  it("detects Gemini configuration without exposing its API key", () => {
+    vi.stubEnv("AI_PROVIDER", "gemini");
+    vi.stubEnv("GEMINI_API_KEY", "test-gemini-secret");
+    vi.stubEnv("GEMINI_MODEL", "");
+
+    const status = getAIProviderStatus();
+    expect(status).toMatchObject({
+      configured: true,
+      provider: "gemini",
+      model: "gemini-3.5-flash-lite",
+      envHint: "GEMINI_API_KEY configured",
+    });
+    expect(JSON.stringify(status)).not.toContain("test-gemini-secret");
+  });
+
   it("retries a rate-limited response and returns the next valid response", async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response("rate limited", {
